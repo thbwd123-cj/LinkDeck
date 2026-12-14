@@ -1,0 +1,23 @@
+name: Publish LinkDeck 0.19.26 beta 1
+on:
+  push:
+    branches: ['release/0.19.26-beta.1']
+    paths: ['.github/workflows/preview-01926.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'thbwd123-cj/LinkDeck' && github.event.before == 'f8ee5bea30f39b7a0b17ed035663be8c1ad6ba8b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check artifact and publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: thbwd123-cj/LinkDeck
+        run: |
+          set -euo pipefail
+          apk=LinkDeck-0.19.26-preview.apk
+          gh api repos/thbwd123-cj/LinkDeck/git/blobs/d5188bbae95b4128c956ed7b80c3cd6e38ac0b72 --jq .content | base64 -d > "$apk"
+          echo "3b00a2e782eb7913dc690be512150e89237ef3348c4164a42b8825af1bdf0629  $apk" | sha256sum -c -
+          gh release create v0.19.26-beta.1 "$apk" --prerelease --latest=false --target f8ee5bea30f39b7a0b17ed035663be8c1ad6ba8b --title "轻连 LinkDeck 0.19.26 Beta 1" --notes "独立测试版，可与正式版并存。需重新授权，尚未经过真机验证。改进设备查找提示、遥控队列、输入法恢复、文件上传保护、大文件显示及后台重连。请保留正式版。SHA-256 3b00a2e782eb7913dc690be512150e89237ef3348c4164a42b8825af1bdf0629"
