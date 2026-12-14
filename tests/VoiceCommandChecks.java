@@ -17,8 +17,10 @@ public class VoiceCommandChecks {
   ok(parse("播放").keyCode==126&&parse("暂停").keyCode==127,"play and pause");
   ok(parse("快进").keyCode==90&&parse("快退").keyCode==89,"fast forward and rewind");
   ok(parse("下一集").keyCode==87&&parse("上一集").keyCode==88,"next and previous episode");
-  ok(parse("关电视").keyCode==26,"power is key 26");
-  ok(parse("打开电视").keyCode==26,"open tv is power, not a launch");
+  ok(parse("关电视").keyCode==223,"close tv is discrete sleep 223, not toggle");
+  ok(parse("关机").keyCode==223,"power off is discrete sleep 223");
+  ok(parse("打开电视").keyCode==224,"open tv is discrete wakeup 224, not a launch");
+  ok(parse("开机").keyCode==224,"power on is discrete wakeup 224");
   VoiceCommand.Result l=parse("打开Jellyfin");
   ok(l.kind==VoiceCommand.Kind.LAUNCH&&"Jellyfin".equals(l.query),"open app strips the prefix");
   ok(parse("打开哔哩哔哩").query.equals("哔哩哔哩"),"launch query keeps the app name");

@@ -33,22 +33,32 @@ public final class LegacySubnetScanner {
     Result(List<String> hosts,int checked,int total,String scope){this.hosts=hosts;this.checked=checked;this.total=total;this.scope=scope;}
   }
   private LegacySubnetScanner() {}
+  /**
+   * Per-host connect budget. 350ms missed slow TVs (Wi-Fi power-save wake,
+   * standby resume); 800ms with a wider pool keeps a full /24 near 5s.
+   */
+  static final int CONNECT_TIMEOUT_MS=800;
   private static boolean adb(String host,Network wifi){
+    return reachable(host,5555,CONNECT_TIMEOUT_MS,wifi);
+  }
+  private static boolean reachable(String host,int port,int timeoutMs,Network wifi){
     try(Socket socket=wifi.getSocketFactory().createSocket()){
       // Route through physical Wi-Fi, never through the phone's VPN default.
-      socket.connect(new InetSocketAddress(host,5555),350);
+      socket.connect(new InetSocketAddress(host,port),timeoutMs);
       return true;
     }
     // Never retry through the default route: a VPN can synthesize successful
     // TCP connects for unrelated LAN addresses and flood the candidate list.
     catch(Exception ignored){return false;}
   }
-  public static Result scan(Context context,AtomicBoolean cancelled,String preferredHost,Found listener)throws Exception{
-    return scan(context,cancelled,preferredHost,listener,scope->{});
+  private static final class Route {
+    final Network network;final byte[] ip;final int prefix;
+    Route(Network network,byte[] ip,int prefix){this.network=network;this.ip=ip;this.prefix=prefix;}
   }
-  public static Result scan(Context context,AtomicBoolean cancelled,String preferredHost,Found listener,Scope onScope)throws Exception{
+  /** Physical Wi-Fi route matching the DHCP address, or null when unknown. */
+  private static Route wifiRoute(Context context){
     ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
-    if(cm==null)throw new IllegalStateException("无法读取 Wi-Fi 网络");
+    if(cm==null)return null;
     WifiManager wm=(WifiManager)context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
     byte[] actualIp=null;int actualPrefix=-1;
     if(wm!=null){
@@ -63,7 +73,6 @@ public final class LegacySubnetScanner {
         }
       }catch(SecurityException ignored){}
     }
-    Network wifi=null;List<String> hosts=null;String scope=null;
     byte[] fallbackIp=null;int fallbackPrefix=-1;Network fallbackNetwork=null;
     for(Network network:cm.getAllNetworks()){
       NetworkCapabilities capability=cm.getNetworkCapabilities(network);
@@ -82,16 +91,33 @@ public final class LegacySubnetScanner {
     }
     byte[] ip=actualIp!=null?actualIp:fallbackIp;
     int prefix=fallbackIp!=null?fallbackPrefix:actualPrefix;
-    if(ip==null||prefix<16||prefix>30||fallbackNetwork==null)
+    if(ip==null||prefix<16||prefix>30||fallbackNetwork==null)return null;
+    return new Route(fallbackNetwork,ip,prefix);
+  }
+  /**
+   * TCP reachability of one known endpoint over physical Wi-Fi.
+   * TRUE online, FALSE offline, null when no Wi-Fi route is known.
+   */
+  public static Boolean probe(Context context,String host,int port,int timeoutMs){
+    Route route=wifiRoute(context);
+    if(route==null)return null;
+    return reachable(host,port,timeoutMs,route.network);
+  }
+  public static Result scan(Context context,AtomicBoolean cancelled,String preferredHost,Found listener)throws Exception{
+    return scan(context,cancelled,preferredHost,listener,scope->{});
+  }
+  public static Result scan(Context context,AtomicBoolean cancelled,String preferredHost,Found listener,Scope onScope)throws Exception{
+    Route route0=wifiRoute(context);
+    if(route0==null)
       throw new IllegalStateException("无法确定实体 Wi-Fi 的 IPv4 路由，请检查 Wi-Fi 网络或手动连接。");
-    hosts=SubnetAddresses.around(ip,prefix);
-    wifi=fallbackNetwork;
-    scope=WifiIpv4.display(ip)+"/"+Math.max(24,prefix);
+    List<String> hosts=SubnetAddresses.around(route0.ip,route0.prefix);
+    Network wifi=route0.network;
+    String scope=WifiIpv4.display(route0.ip)+"/"+Math.max(24,route0.prefix);
     onScope.onScope(scope);
     String preferred=preferredHost==null?"":preferredHost.trim();
     if(hosts.remove(preferred))hosts.add(0,preferred);
     final Network route=wifi;
-    ExecutorService pool=Executors.newFixedThreadPool(24);
+    ExecutorService pool=Executors.newFixedThreadPool(48);
     ExecutorCompletionService<String> completions=new ExecutorCompletionService<>(pool);
     List<Future<String>> tasks=new ArrayList<>();
     List<String> found=new ArrayList<>();int checked=0;
@@ -100,7 +126,7 @@ public final class LegacySubnetScanner {
         if(cancelled.get())break;
         tasks.add(completions.submit((Callable<String>)()->cancelled.get()?null:adb(host,route)?host:null));
       }
-      long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);
+      long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
       for(int i=0;i<tasks.size()&&!cancelled.get();i++){
         long remain=deadline-System.nanoTime();if(remain<=0)break;
         Future<String> completed=completions.poll(remain,TimeUnit.NANOSECONDS);

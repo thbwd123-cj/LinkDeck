@@ -23,6 +23,7 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import org.json.*;
 
 public class MainActivity extends Activity {
@@ -36,7 +37,19 @@ public class MainActivity extends Activity {
       keys = Executors.newSingleThreadExecutor(),
       catalogWork = Executors.newSingleThreadExecutor();
   private final Handler ui = new Handler(Looper.getMainLooper());
-  private AdbClient adb;
+  private volatile AdbClient adb;
+  private void switchClient(AdbClient next) {
+    synchronized(keyQueue) {
+      if (adb == next) return;
+      adb=next;
+      pendingChineseText=null;
+      keyQueue.discardPending();
+    }
+  }
+  private String keyboardKey(String field) { return keyboardKey(adb,field); }
+  private String keyboardKey(AdbClient c,String field) {
+    return "ime:v2:"+(c==null?"offline":c.keyboardScope)+":"+field;
+  }
   private IrCodes irProfile;
   private String pendingIrExportChoice;
   private String pendingIrReportChoice;
@@ -284,7 +297,7 @@ public class MainActivity extends Activity {
   private void restoreSession() {
     ConnectionService.Session saved = ConnectionService.session;
     if (saved == null || !saved.client.isConnected()) return;
-    adb = saved.client;
+    switchClient(saved.client);
     capabilitySnapshot=saved.capabilities;capabilityClient=saved.client;
     host = saved.host;
     draftHost = host;
@@ -296,6 +309,12 @@ public class MainActivity extends Activity {
   }
 
   private void applyDeviceInfo(String connectedPort) {
+    if(adb!=null) {
+      try {
+        adb.keyboardScope=DeviceScope.recoveryKey("ime","",properties.get("ro.serialno"),
+            properties.get("ro.build.fingerprint"),properties.get("ro.product.model"));
+      } catch(IOException unavailable) { /* no stable identity: keep the per-connection key */ }
+    }
     try {
       deviceSdk = Integer.parseInt(properties.get("ro.build.version.sdk"));
     } catch (Exception ignored) {
@@ -320,6 +339,12 @@ public class MainActivity extends Activity {
   private void recoverConnection() {
     if (checkingConnection || busy || !prefs.getBoolean("resume_connection", false)) return;
     if (!connected()) {
+      ConnectionService.Session live=ConnectionService.session;
+      if(live!=null && live.client.isConnected() && live.host.equals(prefs.getString("host",""))
+          && live.port.equals(prefs.getString("port","5555"))) {
+        restoreSession();
+        if(connected()){show(page);return;}
+      }
       afterConnectPage = page;
       connect(true);
       return;
@@ -339,7 +364,7 @@ public class MainActivity extends Activity {
               () -> {
                 checkingConnection = false;
                 if (isFinishing() || isDestroyed() || current != adb) return;
-                if (!ok && prefs.getBoolean("resume_connection", false)) {
+                if (!ok && !busy && !current.hasActiveChannels() && prefs.getBoolean("resume_connection", false)) {
                   current.close();
                   if (resumed && !busy) {
                     afterConnectPage = page;
@@ -1029,29 +1054,92 @@ public class MainActivity extends Activity {
     if(busy){toast("请等待当前任务完成");return;}
     AtomicBoolean cancelled=new AtomicBoolean();
     LinearLayout panel=column();panel.setPadding(dp(20),dp(8),dp(20),dp(10));
-    TextView status=text("仅扫描手机所在 IPv4 网段；大网段最多扫描当前 /24。正在检查 5555 端口…",13,MUTED);panel.addView(status);
+    TextView status=text("正在查找：自动发现和同网段扫描同时进行…",13,MUTED);panel.addView(status);
     LinearLayout list=column();ScrollView scroll=new ScrollView(this);scroll.addView(list);
-    panel.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(dp(280),getResources().getDisplayMetrics().heightPixels/3)));
-    AlertDialog modal=new DeckDialogBuilder(this).setTitle("查找开放 5555 的地址").setView(panel)
+    panel.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(dp(340),getResources().getDisplayMetrics().heightPixels/3)));
+    AlertDialog modal=new DeckDialogBuilder(this).setTitle("查找电视").setView(panel)
         .setNegativeButton("取消",null).setPositiveButton("手动输入",(d,w)->openConnectionManager()).create();
-    modal.setOnDismissListener(d->cancelled.set(true));modal.show();
+    // One button per endpoint across subnet scan and mDNS. Only devices
+    // found by this search are listed; saved devices live in device management.
+    Set<String> shown=new HashSet<>();
+    int[] counts=new int[2]; // scan candidates, mDNS endpoints
+    boolean[] finished=new boolean[2]; // scan, mDNS
+    String[] scopeText={""}, scanError={""}, discoveryError={""};
+    Runnable refreshStatus=()->{
+      if(!modal.isShowing())return;
+      if(finished[0]&&finished[1]){
+        int total=counts[0]+counts[1];
+        status.setText((total==0
+            ?"没找到电视。确认电视已开机、和手机同一 Wi-Fi，或手动输入电视地址。"
+            :"查找完成，点选设备连接。")+scopeText[0]+scanError[0]+discoveryError[0]);
+      }else if(finished[0]){
+        status.setText("同网段扫描完成"+scopeText[0]+"，自动发现还在继续…");
+      }else if(finished[1]){
+        status.setText("自动发现完成，同网段扫描还在继续"+scopeText[0]+"…");
+      }
+    };
+    modal.setOnDismissListener(d->{
+      cancelled.set(true);
+      if(discovery!=null){discovery.close();discovery=null;}
+    });
+    modal.show();
+    // 1) mDNS automatic discovery (was implemented but never started).
+    if(discovery!=null){discovery.close();discovery=null;}
+    discovery=new LanDiscovery(this,new LanDiscovery.Listener(){
+      public void found(String host,int port,String type){
+        if(!modal.isShowing()||!shown.add(host+":"+port))return;
+        counts[1]++;
+        String kind=type==null?"":type.toLowerCase(Locale.ROOT);
+        if(kind.startsWith("_adb-tls-pairing")){
+          addButton(list,"配对端口 · "+host+":"+port+"（点选配对）",false,()->{
+            modal.dismiss();pairingForm(host,String.valueOf(port),"");
+          });
+        }else if(kind.startsWith("_adb-tls-connect")){
+          boolean paired=!prefs.getString("paired-host:"+peerKey(host),"").isEmpty();
+          if(paired){
+            addButton(list,"加密连接 · "+host+":"+port+"（已配对）",false,()->{
+              modal.dismiss();prefs.edit().putString("connect_mode","tls").apply();
+              draftHost=host;draftPort=String.valueOf(port);show(0);hostInput.setText(host);portInput.setText(String.valueOf(port));connect(false);
+            });
+          }else{
+            addButton(list,"加密连接 · "+host+":"+port+"（需先配对）",false,()->{
+              modal.dismiss();pairingForm(host,"",String.valueOf(port));
+            });
+          }
+        }else{
+          addButton(list,"候选设备 · "+host+":"+port,false,()->{
+            modal.dismiss();prefs.edit().putString("connect_mode","legacy").apply();
+            draftHost=host;draftPort=String.valueOf(port);show(0);hostInput.setText(host);portInput.setText(String.valueOf(port));connect(false);
+          });
+        }
+      }
+      public void done(int count){finished[1]=true;refreshStatus.run();}
+      public void error(int code){discoveryError[0]="\n部分自动发现服务启动失败（"+code+"）";refreshStatus.run();}
+    });
+    discovery.start();
+    // 2) Subnet scan for traditional 5555 devices (slow-TV tolerant).
     final String preferred=prefs.getString("connect_mode","legacy").equals("legacy")?prefs.getString("host",""):"";
     work.execute(()->{
       try{
-        LegacySubnetScanner.Result found=LegacySubnetScanner.scan(getApplicationContext(),cancelled,preferred,ip->ui.post(()->{
-          if(!modal.isShowing())return;
-          status.setText("已发现候选地址，继续扫描实体 Wi-Fi 网段…");
+        LegacySubnetScanner.scan(getApplicationContext(),cancelled,preferred,ip->ui.post(()->{
+          if(!modal.isShowing()||!shown.add(ip+":5555"))return;
+          counts[0]++;
           addButton(list,"候选设备 · "+ip+":5555",false,()->{
             modal.dismiss();prefs.edit().putString("connect_mode","legacy").apply();
             draftHost=ip;draftPort="5555";show(0);hostInput.setText(ip);portInput.setText("5555");connect(false);
           });
-        }),scope->ui.post(()->{if(modal.isShowing())status.setText("仅扫描手机所在网段（大网段最多当前 /24） · "+scope+" · 端口 5555…");}));
+        }),scope->ui.post(()->{scopeText[0]="（"+scope+"）";refreshStatus.run();}));
+        ui.post(()->{finished[0]=true;refreshStatus.run();});
+      }catch(Exception e){
         ui.post(()->{
-          if(!modal.isShowing())return;
-          if(found.hosts.isEmpty())status.setText("扫描 "+found.scope+" 未发现开放 5555 的地址。请核对电视 IP，或手动输入实际端口。");
-          else status.setText("扫描 "+found.scope+" 找到 "+found.hosts.size()+" 个候选地址。点选后核验 ADB。");
+          finished[0]=true;
+          scanError[0]="\n同网段查找失败："+message(e);
+          if(finished[1]){refreshStatus.run();return;}
+          if(modal.isShowing()&&counts[0]+counts[1]==0)
+            status.setText("扫描无法完成："+message(e)+" 自动发现仍可点选，或手动输入电视地址。");
+          else refreshStatus.run();
         });
-      }catch(Exception e){ui.post(()->{if(modal.isShowing())status.setText("扫描无法完成："+message(e)+" 请手动输入电视地址。");});}
+      }
     });
   }
   private DeviceCapabilities.Snapshot inspectCapabilities(AdbClient target){return DeviceCapabilities.inspect(new DeviceCapabilities.Device(){public AdbClient.Result shell(String c)throws Exception{return target.shell(c,6000);}public boolean connected(){return target.isConnected();}},target.isSecure()?"加密无线 ADB":"传统 ADB");}
@@ -1136,7 +1224,7 @@ public class MainActivity extends Activity {
     if(connected())addButton(note,"断开连接",false,()->{
       if(busy){toast("请等待当前任务完成");return;}
       ConnectionService.disconnect(this);
-      adb=null;capabilityClient=null;capabilitySnapshot=null;appLoaded=false;
+      switchClient(null);capabilityClient=null;capabilitySnapshot=null;appLoaded=false;
       show(0);
       toast("已断开，轻连仍保持打开");
     });
@@ -1160,6 +1248,7 @@ public class MainActivity extends Activity {
     }
     prefs.edit().putBoolean("resume_connection", false).apply();
     if (adb != null) adb.close();
+    switchClient(null);
     host = h;
     device = "设备";
     appLoaded = false;
@@ -1214,7 +1303,7 @@ public class MainActivity extends Activity {
                         }));
             if (connectionCancelled) throw new IOException("连接已取消");
             ui.post(() -> connectionStage = "授权成功，正在读取电视信息…");
-            adb = next;
+            switchClient(next);
             String raw = next.shell("getprop").require();
             for (String l : raw.split("\n")) {
               if (l.startsWith("[") && l.contains("]: [")) {
@@ -1711,27 +1800,47 @@ public class MainActivity extends Activity {
   }
   private void transmitIr(IrCodes.Signal signal){transmitIr(signal,null);}
   private void transmitIr(IrCodes.Signal signal,Runnable sent){
+    transmitIr(signal,sent==null?null:note->sent.run(),null);
+  }
+  private void transmitIr(IrCodes.Signal signal,Consumer<String> sent,Consumer<String> failed){
     ConsumerIrManager service=(ConsumerIrManager)getSystemService(CONSUMER_IR_SERVICE);
-    if(service==null||!service.hasIrEmitter()){dialog("红外不可用","当前系统没有向轻连开放红外发射功能。");return;}
-    keys.execute(()->{try{service.transmit(signal.frequency,signal.pattern);if(sent!=null)ui.post(sent);}catch(Exception e){ui.post(()->dialog("红外发射失败",message(e)));}});
-  }
-  private void remoteKey(int code){
-    if(RemoteRoute.forKey(remoteMode(),code)==RemoteRoute.ADB){key(code);return;}
-    switch(code){
-      case 19:irSend("UP");break;case 20:irSend("DOWN");break;
-      case 21:irSend("LEFT");break;case 22:irSend("RIGHT");break;
-      case 23:irSend("OK");break;case 4:irSend("BACK");break;
-      case 3:irSend("HOME");break;case 82:irSend("MENU");break;
-      case 24:irSend("VOL_UP");break;case 25:irSend("VOL_DOWN");break;
-      case 178:irSend("SOURCE");break;
+    if(service==null||!service.hasIrEmitter()){
+      if(failed!=null)failed.accept("当前系统没有向轻连开放红外发射功能");
+      else dialog("红外不可用","当前系统没有向轻连开放红外发射功能。");
+      return;
     }
+    keys.execute(()->{try{service.transmit(signal.frequency,signal.pattern);if(sent!=null)ui.post(()->sent.accept(null));}catch(Exception e){ui.post(()->{if(failed!=null)failed.accept(message(e));else dialog("红外发射失败",message(e));});}});
   }
-  private void irSend(String name){
+  private void remoteKey(int code){remoteKey(code,0,null,null);}
+  private void remoteKey(int code,int powerVerify,Consumer<String> sent,Consumer<String> failed){
+    if(RemoteRoute.forKey(remoteMode(),code)==RemoteRoute.ADB){key(code,powerVerify,sent,failed);return;}
+    String name;
+    switch(code){
+      case 19:name="UP";break;case 20:name="DOWN";break;
+      case 21:name="LEFT";break;case 22:name="RIGHT";break;
+      case 23:name="OK";break;case 4:name="BACK";break;
+      case 3:name="HOME";break;case 82:name="MENU";break;
+      case 24:name="VOL_UP";break;case 25:name="VOL_DOWN";break;
+      case 178:name="SOURCE";break;
+      default:name=null;break;
+    }
+    if(name==null){
+      // Unmapped in IR mode (mute/play/power...): stay silent for page
+      // buttons as before, but never claim success to voice.
+      if(failed!=null)failed.accept(code==223||code==224
+          ?"红外模式下语音开关机没有对应码，请用遥控页的电源键"
+          :"红外模式下这个按键没有对应码");
+      return;
+    }
+    irSend(name,sent,failed);
+  }
+  private void irSend(String name){irSend(name,null,null);}
+  private void irSend(String name,Consumer<String> sent,Consumer<String> failed){
     IrCodes profile=activeIr();
-    if(profile==null){toast("请先选择红外码型");return;}
+    if(profile==null){if(failed!=null)failed.accept("请先选择红外码型");else toast("请先选择红外码型");return;}
     IrCodes.Signal signal=profile.key(name);
-    if(signal==null){toast("当前遥控码文件没有这个按键");return;}
-    transmitIr(signal);
+    if(signal==null){if(failed!=null)failed.accept("当前遥控码文件没有这个按键");else toast("当前遥控码文件没有这个按键");return;}
+    transmitIr(signal,sent,failed);
   }
 
   private void repeatKey(TextView v,int code){
@@ -1755,31 +1864,112 @@ public class MainActivity extends Activity {
   }
 
   private long keyWarning = 0;
+  /** True while queued/in-flight keys remain; kept for runtime checks. */
   private final java.util.concurrent.atomic.AtomicBoolean keyPending =
       new java.util.concurrent.atomic.AtomicBoolean(false);
   private final java.util.concurrent.atomic.AtomicBoolean tapPending =
       new java.util.concurrent.atomic.AtomicBoolean(false);
+  private final KeyQueue keyQueue = new KeyQueue();
 
   private void key(int code) {
-    if (!requestConnection()) return;
-    if(!capabilityAllowed(DeviceCapabilities.REMOTE))return;
-    if (!keyPending.compareAndSet(false, true)) return;
-    keys.execute(
-        () -> {
-          try {
-            require();
-            adb.shell("input keyevent " + code).require();
-            if(capabilityClient==adb&&capabilitySnapshot!=null)capabilitySnapshot.success(DeviceCapabilities.REMOTE);
-          } catch (Exception e) {
-            long now = System.currentTimeMillis();
-            if (now - keyWarning > 2500) {
-              keyWarning = now;
-              ui.post(() -> toast("遥控失败：" + message(e)));
-            }
-          } finally {
-            keyPending.set(false);
+    key(code, 0, null, null);
+  }
+
+  /**
+   * Queue a remote key instead of dropping it while a send is in flight:
+   * rapid direction presses all execute, in order. Callbacks (voice) fire
+   * on the UI thread with the real outcome; powerVerify 224/223 additionally
+   * confirms wake/sleep took effect, falling back to the power toggle.
+   */
+  private void key(int code, int powerVerify, Consumer<String> sent, Consumer<String> failed) {
+    if (failed != null) {
+      // Voice path reports in its own dialog; don't stack connect/capability
+      // dialogs on top of it.
+      if (!connected()) {
+        failed.accept("还没连接电视");
+        return;
+      }
+      if (capabilityClient == adb && capabilitySnapshot != null
+          && capabilitySnapshot.blocked(DeviceCapabilities.REMOTE)) {
+        failed.accept("当前设备未提供遥控接口");
+        return;
+      }
+    } else {
+      if (!requestConnection()) return;
+      if (!capabilityAllowed(DeviceCapabilities.REMOTE)) return;
+    }
+    boolean start;
+    synchronized (keyQueue) {
+      start = keyQueue.offer(new KeyQueue.Job(code, powerVerify, sent, failed==null?null:reason->ui.post(()->failed.accept(reason)),adb));
+      keyPending.set(true);
+    }
+    if (start) keys.execute(this::drainKeys);
+  }
+
+  private void drainKeys() {
+    for (;;) {
+      KeyQueue.Job job;
+      synchronized (keyQueue) {
+        job = keyQueue.poll();
+        if (job == null) keyPending.set(false);
+      }
+      if (job == null) return;
+      try {
+        require();
+        AdbClient target=(AdbClient)job.owner;
+        if(target==null || target!=adb) throw new IOException("连接已变化");
+        if(System.nanoTime()-job.created>2000000000L) throw new IOException("按键等待超时，已跳过");
+        target.shell("input keyevent " + job.code).require();
+        if(target!=adb) throw new IOException("连接已变化");
+        if (capabilityClient == adb && capabilitySnapshot != null)
+          capabilitySnapshot.success(DeviceCapabilities.REMOTE);
+        String note = verifyPower(target,job.powerVerify);
+        if (job.sent != null) ui.post(() -> job.sent.accept(note));
+      } catch (Exception e) {
+        if (job.failed != null) {
+          ui.post(() -> job.failed.accept(message(e)));
+        } else {
+          long now = System.currentTimeMillis();
+          if (now - keyWarning > 2500) {
+            keyWarning = now;
+            ui.post(() -> toast("遥控失败：" + message(e)));
           }
-        });
+        }
+      }
+    }
+  }
+
+  /**
+   * After a voice wake/sleep key, confirm the TV actually changed state.
+   * Some firmwares ignore KEYCODE_WAKEUP/SLEEP over ADB; only then fall
+   * back to the power toggle. Unknown state (unparsable dumpsys) means no
+   * fallback — never toggle blind. Returns a note for the result dialog.
+   */
+  private String verifyPower(AdbClient target,int code) throws Exception {
+    if (code != 224 && code != 223) return null;
+    try {
+      Thread.sleep(900);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return null;
+    }
+    String out;
+    try {
+      if(target!=adb) return null;
+      out = target.shell("dumpsys power | grep -m 1 mWakefulness", 6000).require();
+    } catch (Exception e) {
+      return null;
+    }
+    if (out == null) return null;
+    boolean awake = out.contains("mWakefulness=Awake");
+    boolean asleep =
+        out.contains("mWakefulness=Asleep") || out.contains("mWakefulness=Dozing");
+    if ((code == 224 && asleep) || (code == 223 && awake)) {
+      if(target!=adb) return null;
+      target.shell("input keyevent 26").require();
+      return "电视没响应" + (code == 224 ? "唤醒" : "休眠") + "键，已改发电源键";
+    }
+    return null;
   }
 
   /** 截屏点按：把截图上的点发成电视上的 input tap。仅 ADB 模式；轻量发送，失败才提示。 */
@@ -1820,7 +2010,7 @@ public class MainActivity extends Activity {
       run("输入文字", () -> { require(); adb.shell(TvKeyboard.textCommand(value)).require(); return "已发送"; }, null);
       return;
     }
-    if (!prefs.getBoolean("tv_keyboard_ready", false)) {
+    if (!prefs.getBoolean(keyboardKey("ready"), false)) {
       pendingChineseText = value;
       new DeckDialogBuilder(this).setTitle("中文输入需要电视端输入法")
           .setMessage("手机输中文要靠电视上的 ADBKeyBoard 输入法（开源，GPLv2，来源 senzhk/ADBKeyBoard）。只在电视上装一个 18KB 的输入法，不改手机。装好后这段文字会自动发过去。")
@@ -1833,7 +2023,7 @@ public class MainActivity extends Activity {
       require();
       String current = TvKeyboard.parseDefaultIme(adb.shell(TvKeyboard.currentImeProbe(), 15000).require());
       if (!TvKeyboard.IME.equals(current)) {
-        prefs.edit().putBoolean("tv_keyboard_ready", false).apply();
+        prefs.edit().putBoolean(keyboardKey("ready"), false).apply();
         throw new IOException("电视输入法不是 ADBKeyBoard，请在面板里重新启用中文输入法");
       }
       adb.shell(TvKeyboard.broadcastCommand(value), 15000).require();
@@ -1843,6 +2033,8 @@ public class MainActivity extends Activity {
 
   /** 下载 ADBKeyBoard → 装到电视 → 启用并设为当前输入法 → 核对 → 自动发出待发送的中文。 */
   private void installTvKeyboard() {
+    final AdbClient target=adb;
+    if(target==null)return;
     File file = new File(getCacheDir(), "adbkeyboard-" + UUID.randomUUID() + ".apk");
     run("安装电视输入法", () -> {
       try {
@@ -1854,24 +2046,29 @@ public class MainActivity extends Activity {
         ApkTransfer.install(Collections.singletonList(file), new ApkTransfer.Device() {
           public void push(File f, String path) throws Exception {
             taskProgress("正在传输 · " + f.getName());
-            try (InputStream in = new FileInputStream(f)) { adb.push(in, path, n -> transferProgress(n)); }
+            try (InputStream in = new FileInputStream(f)) { target.push(in, path, n -> transferProgress(n)); }
           }
           public String shell(String command) throws Exception {
             if (command.startsWith("pm install")) taskProgress("正在安装，等待电视确认…");
-            return adb.shell(command, 120000).require();
+            return target.shell(command, 120000).require();
           }
         });
         taskProgress("正在启用输入法…");
-        adb.shell(TvKeyboard.enableCommand(), 15000).require();
-        String original = TvKeyboard.parseDefaultIme(adb.shell(TvKeyboard.currentImeProbe(), 15000).require());
-        if (!original.isEmpty() && !TvKeyboard.IME.equals(original)) prefs.edit().putString("tv_keyboard_original", original).apply();
-        adb.shell(TvKeyboard.setCommand(), 15000).require();
-        String current = TvKeyboard.parseDefaultIme(adb.shell(TvKeyboard.currentImeProbe(), 15000).require());
+        target.shell(TvKeyboard.enableCommand(), 15000).require();
+        String original = TvKeyboard.parseDefaultIme(target.shell(TvKeyboard.currentImeProbe(), 15000).require());
+        if (!TvKeyboard.IME.equals(original)) {
+          TvKeyboard.restoreCommand(original);
+          if (!prefs.edit().putString(keyboardKey(target,"original"), original).commit())
+            throw new IOException("无法保存原输入法，未切换");
+        }
+        target.shell(TvKeyboard.setCommand(), 15000).require();
+        String current = TvKeyboard.parseDefaultIme(target.shell(TvKeyboard.currentImeProbe(), 15000).require());
         if (!TvKeyboard.IME.equals(current)) throw new IOException("输入法未切换成功，请在电视设置里手动选择 ADBKeyBoard");
-        prefs.edit().putBoolean("tv_keyboard_ready", true).apply();
+        prefs.edit().putBoolean(keyboardKey(target,"ready"), true).apply();
         return "中文输入法已启用";
-      } catch (Exception e) { file.delete(); throw e; }
+      } finally { file.delete(); }
     }, () -> {
+      if(target!=adb)return;
       refreshTvKeyboardStatus();
       if (pendingChineseText != null && !pendingChineseText.isEmpty()) { pendingChineseText = null; sendRemoteText(); }
     });
@@ -1879,12 +2076,18 @@ public class MainActivity extends Activity {
 
   /** 切回电视原来的输入法。 */
   private void restoreTvKeyboard() {
+    final AdbClient target=adb;
+    if(target==null)return;
     run("恢复电视输入法", () -> {
       require();
-      String original = prefs.getString("tv_keyboard_original", "");
+      String original = prefs.getString(keyboardKey(target,"original"), "");
       if (original.isEmpty()) throw new IOException("没有记录原来的输入法，请在电视设置里手动切换");
-      adb.shell(TvKeyboard.restoreCommand(original), 15000).require();
-      prefs.edit().putBoolean("tv_keyboard_ready", false).apply();
+      String before=target.shell(TvKeyboard.currentImeProbe(),15000).require();
+      if(!TvKeyboard.isCurrentIme(before)) throw new IOException("电视已切换到其他输入法，未覆盖当前设置");
+      target.shell(TvKeyboard.restoreCommand(original), 15000).require();
+      if(!original.equals(target.shell(TvKeyboard.currentImeProbe(),15000).require()))
+        throw new IOException("电视未确认恢复，请在电视设置中核对");
+      prefs.edit().putBoolean(keyboardKey(target,"ready"), false).apply();
       return "已恢复电视输入法";
     }, () -> refreshTvKeyboardStatus());
   }
@@ -1892,26 +2095,30 @@ public class MainActivity extends Activity {
   /** 打开键盘面板时后台刷新一次中文输入法状态；未启用时自动清除 ready 标志。 */
   private void refreshTvKeyboardStatus() {
     if (remoteInputStatus == null) return;
+    final AdbClient target=adb;
+    if(target==null)return;
     work.execute(() -> {
       try {
         require();
-        String pm = adb.shell(TvKeyboard.installedProbe(), 15000).require();
+        String pm = target.shell(TvKeyboard.installedProbe(), 15000).require();
         boolean installed = TvKeyboard.isInstalled(pm);
         boolean active = false;
         if (installed) {
-          String current = TvKeyboard.parseDefaultIme(adb.shell(TvKeyboard.currentImeProbe(), 15000).require());
+          String current = TvKeyboard.parseDefaultIme(target.shell(TvKeyboard.currentImeProbe(), 15000).require());
           active = TvKeyboard.isCurrentIme(current);
         }
-        boolean ready = prefs.getBoolean("tv_keyboard_ready", false);
-        if (active != ready) prefs.edit().putBoolean("tv_keyboard_ready", active).apply();
+        boolean ready = prefs.getBoolean(keyboardKey(target,"ready"), false);
+        if (active != ready) prefs.edit().putBoolean(keyboardKey(target,"ready"), active).apply();
         final String line = !installed ? "中文输入法：未安装（首次输入中文时会提示安装）" : active ? "中文输入法：已启用，可直接输入中文" : "中文输入法：已安装，未启用";
         final boolean showRestore = active;
         ui.post(() -> {
+          if(target!=adb)return;
           if (remoteInputStatus != null) remoteInputStatus.setText(line);
           if (remoteRestoreButton != null) remoteRestoreButton.setVisibility(showRestore ? View.VISIBLE : View.GONE);
         });
       } catch (Exception e) {
-        ui.post(() -> { if (remoteInputStatus != null) remoteInputStatus.setText("中文输入法：状态未确认（连接后重试）"); });
+        ui.post(() -> { if(target!=adb)return;
+          if (remoteInputStatus != null) remoteInputStatus.setText("中文输入法：状态未确认（连接后重试）"); });
       }
     });
   }
@@ -2003,8 +2210,24 @@ public class MainActivity extends Activity {
     VoiceCommand.Result r = VoiceCommand.parse(heard);
     String top = heard.get(0);
     if (r.kind == VoiceCommand.Kind.KEY) {
-      remoteKey(r.keyCode);
-      showVoiceResult(top, "已执行：" + voiceKeyName(r.keyCode));
+      // Show 发送中 first; success only after the key really goes out
+      // (wake/sleep additionally verified, see verifyPower).
+      AlertDialog result = showVoiceResult(top, "正在发送：" + voiceKeyName(r.keyCode) + "…");
+      int powerVerify = r.keyCode == 224 || r.keyCode == 223 ? r.keyCode : 0;
+      remoteKey(
+          r.keyCode,
+          powerVerify,
+          note -> {
+            if (result.isShowing())
+              result.setMessage(
+                  "识别：" + top + "\n已执行：" + voiceKeyName(r.keyCode)
+                      + (note == null ? "" : "\n" + note));
+          },
+          reason -> {
+            if (result.isShowing())
+              result.setMessage(
+                  "识别：" + top + "\n没发出去：" + voiceKeyName(r.keyCode) + "（" + reason + "）");
+          });
       return;
     }
     if (r.kind == VoiceCommand.Kind.LAUNCH) {
@@ -2013,9 +2236,9 @@ public class MainActivity extends Activity {
     }
     if (r.kind == VoiceCommand.Kind.SEARCH) {
       if (r.query == null || r.query.isEmpty()) { showVoiceResult(top, "没听清要搜什么"); return; }
-      boolean chineseNeedsInstall = !TvKeyboard.isAscii(r.query) && !prefs.getBoolean("tv_keyboard_ready", false);
+      boolean chineseNeedsInstall = !TvKeyboard.isAscii(r.query) && !prefs.getBoolean(keyboardKey("ready"), false);
       sendText(r.query);
-      if (!chineseNeedsInstall) showVoiceResult(top, "已发到电视：" + r.query);
+      if (!chineseNeedsInstall) showVoiceResult(top, "正在发到电视：" + r.query);
       return;
     }
     showVoiceResult(top, "没听清");
@@ -2041,6 +2264,8 @@ public class MainActivity extends Activity {
       case 88: return "上一集";
       case 87: return "下一集";
       case 26: return "电源";
+      case 224: return "开机";
+      case 223: return "关机";
       default: return "按键 " + code;
     }
   }
@@ -2079,8 +2304,8 @@ public class MainActivity extends Activity {
     match.run();
   }
 
-  private void showVoiceResult(String heard, String action) {
-    new DeckDialogBuilder(this).setTitle("语音识别")
+  private AlertDialog showVoiceResult(String heard, String action) {
+    return new DeckDialogBuilder(this).setTitle("语音识别")
         .setMessage("识别：" + heard + "\n" + action)
         .setNegativeButton("完成", null)
         .setPositiveButton("重说", (d, w) -> startVoiceInput())
@@ -3072,6 +3297,7 @@ public class MainActivity extends Activity {
         return;
       }
       final String dest = join(folder, name);
+      final AdbClient uploadTarget=adb;
       confirm(
           "上传文件",
           name + "\n目标：" + dest + "\n同名文件将被覆盖。",
@@ -3080,9 +3306,25 @@ public class MainActivity extends Activity {
                   "上传文件",
                   () -> {
                     require();
-                    try (InputStream in = getContentResolver().openInputStream(u)) {
-                      adb.push(in, dest, n -> transferProgress(n));
-                    }
+                    if(uploadTarget!=adb) throw new IOException("电视已切换，请重新选择文件");
+                    long expected=-1;
+                    try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.SIZE},null,null,null)) {
+                      if(c!=null && c.moveToFirst() && !c.isNull(0)) expected=c.getLong(0);
+                    } catch(RuntimeException ignored) {}
+                    SafeUpload.put(new SafeUpload.Remote() {
+                      public long send(String temporary) throws Exception {
+                        long[] count={0};
+                        try(InputStream in=getContentResolver().openInputStream(u)) {
+                          if(in==null) throw new IOException("无法打开源文件");
+                          uploadTarget.push(in,temporary,n->{count[0]=n;transferProgress(n);});
+                        }
+                        return count[0];
+                      }
+                      public String shell(String cmd) throws Exception {
+                        if(adb!=uploadTarget) throw new IOException("电视已切换");
+                        return uploadTarget.shell(cmd).require();
+                      }
+                    },dest,expected);
                     return "上传完成";
                   },
                   () -> {
@@ -3880,6 +4122,26 @@ public class MainActivity extends Activity {
     show(3);
   }
 
+  // Legacy LIST wraps at 4 GiB. A bounded batch of stat calls avoids a round trip per item.
+  private void readFileSizes(AdbClient target,String path,List<AdbClient.Entry> entries) {
+    List<AdbClient.Entry> files=new ArrayList<>();
+    for(AdbClient.Entry e:entries) if(!e.directory()) files.add(e);
+    long deadline=SystemClock.elapsedRealtime()+2500;
+    for(int i=0;i<files.size() && SystemClock.elapsedRealtime()<deadline && target==adb;) {
+      int first=i;
+      StringBuilder cmd=new StringBuilder("for f in");
+      while(i<files.size() && i-first<32 && cmd.length()<850)
+        cmd.append(" ").append(AdbClient.quote(join(path,files.get(i++).name)));
+      cmd.append("; do stat -c %s \"$f\" 2>/dev/null || echo x; done");
+      try {
+        String[] values=target.shell(cmd.toString(),2500).require().split("\n");
+        if(values.length!=i-first) break;
+        for(int k=first;k<i;k++) files.get(k).exactSize=SafeUpload.parseSize(values[k-first]);
+        if(first==0 && files.get(0).exactSize<0 && files.get(i-1).exactSize<0) break;
+      } catch(Exception ignored) { break; }
+    }
+  }
+
   private void loadFiles() {
     final String path = folder;
     final List<AdbClient.Entry>[] entries = new List[] {null};
@@ -3887,7 +4149,9 @@ public class MainActivity extends Activity {
         "读取目录",
         () -> {
           require();
-          entries[0] = adb.list(path);
+          AdbClient target=adb;
+          entries[0] = target.list(path);
+          readFileSizes(target,path,entries[0]);
           return "";
         },
         () -> {
@@ -3898,7 +4162,7 @@ public class MainActivity extends Activity {
             LinearLayout c = card(fileList);
             c.addView(text((e.directory() ? "▣  " : "↧  ") + e.name, 15, INK));
             gap(c, 4);
-            c.addView(text(e.directory() ? "文件夹" : size(e.size), 12, MUTED));
+            c.addView(text(e.directory() ? "文件夹" : e.exactSize>=0 ? size(e.exactSize) : size(e.size)+"（未核实，可能超过 4 GiB）", 12, MUTED));
             c.setOnClickListener(
                 v -> {
                   if (e.directory()) {

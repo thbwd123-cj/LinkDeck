@@ -128,11 +128,13 @@ public final class ConnectionService extends Service {
       return;
     }
     if (s.client.isConnected()) {
+      if (s.client.hasActiveChannels()) return;
       try {
         if (s.client.shell(":", KeepalivePlan.HEALTH_TIMEOUT_MS).exitCode == 0) return;
       } catch (Exception ignored) {
       }
     }
+    if (s.client.isConnected() && s.client.hasActiveChannels()) return;
     reconnect(s);
   }
 
@@ -183,7 +185,11 @@ public final class ConnectionService extends Service {
       String name = props.containsKey("ro.product.model") ? props.get("ro.product.model") : h;
       Session fresh = new Session(next, h, String.valueOf(port), name, props);
       synchronized (ConnectionService.class) {
-        if (session != dead || !resumeWanted()) {
+        if (session != dead || !resumeWanted()
+            || !h.equals(prefs.getString("host",""))
+            || !String.valueOf(port).equals(prefs.getString("port","5555"))
+            || !mode.equals(prefs.getString("connect_mode","legacy"))
+            || (dead!=null && dead.client.isConnected() && dead.client.hasActiveChannels())) {
           next.close();
           return;
         }

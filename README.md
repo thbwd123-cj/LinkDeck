@@ -1,6 +1,16 @@
 # 轻连 LinkDeck
 
-轻连是一款 Android 手机端工具，用于连接支持 ADB 的 Android 电视或电视盒子。当前源码对应 **0.19.12（versionCode 60）**。手机需要 Android 8.0 及以上；电视兼容性取决于系统、厂商固件和授权情况。
+轻连是一款 Android 手机端工具，用于连接支持 ADB 的 Android 电视或电视盒子。当前源码对应 **0.19.26（versionCode 74）**。手机需要 Android 8.0 及以上；电视兼容性取决于系统、厂商固件和授权情况。
+
+**[下载 0.19.26 Beta 1 测试版 APK](https://github.com/thbwd123-cj/LinkDeck/raw/refs/heads/release/0.19.26-beta.1/preview/LinkDeck-0.19.26-preview.apk)**
+
+独立包名，可与正式版并存。需重新授权，尚未经过真机验证。请保留正式版。
+
+SHA-256 `3b00a2e782eb7913dc690be512150e89237ef3348c4164a42b8825af1bdf0629`
+
+## 0.19.26 稳定性更新
+
+见 [更新与测试说明](CHANGELOG-0.19.26.md)。构建完成后执行 `bash tests/stability_1926.sh`。以下为历版说明。
 
 ## 0.19.12 主按钮亮面化
 

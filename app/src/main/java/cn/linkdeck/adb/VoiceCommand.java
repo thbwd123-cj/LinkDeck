@@ -33,7 +33,10 @@ put("暂停",127);
 put("快进",90); put("快退",89);
 put("上一首",88); put("上一集",88); put("上一个",88);
 put("下一首",87); put("下一集",87); put("下一个",87);
-put("关机",26); put("关电视",26); put("开机",26); put("打开电视",26);
+// Discrete wake/sleep, not the power toggle (26): saying 打开电视 on an
+// already-on TV must not put it to standby. MainActivity verifies the
+// result and falls back to the toggle only if the TV ignores these.
+put("关机",223); put("关电视",223); put("开机",224); put("打开电视",224);
 }
 private static final String[] LAUNCH_PREFIXES = {"打开","启动","进入"};
 private static final String[] SEARCH_PREFIXES = {"搜索一下","搜一下","搜索","搜","找"};

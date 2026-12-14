@@ -38,8 +38,10 @@ public final class TvKeyboard {
   }
   public static String enableCommand() { return "ime enable " + IME; }
   public static String setCommand() { return "ime set " + IME; }
-  public static String restoreCommand(String original) { return "ime set " + original; }
+  public static String restoreCommand(String original) { if (original == null || !original.matches("[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+")) throw new IllegalArgumentException("原输入法记录无效，请在电视设置中手动选择");
+    return "ime set " + quoteIfNeeded(original); }
   /** 是否已装：pm list packages 的输出里找包名。 */
+  private static String quoteIfNeeded(String ime) { return ime.contains("$") ? quote(ime) : ime; }
   public static String installedProbe() { return "pm list packages " + PKG; }
   public static String currentImeProbe() { return "settings get secure default_input_method"; }
   public static String parseDefaultIme(String output) { return output == null ? "" : output.trim(); }

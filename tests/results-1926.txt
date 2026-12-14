@@ -1,0 +1,110 @@
+PASS: first offer starts the drainer
+PASS: second offer does not start another drainer
+PASS: queue reports busy with two pending
+PASS: rapid presses execute in order, none dropped
+PASS: empty poll stops the drainer
+PASS: offer after drain restarts the drainer
+PASS: queue holds capacity
+PASS: overflow keeps size at capacity
+PASS: oldest job was dropped on overflow
+PASS: newest job survives overflow
+PASS: voice job survives repeated direction overflow
+PASS: device switch cancels pending voice job
+KEY QUEUE PASSED: 12 checks.
+KEEPALIVE PASSED: 11 checks
+PASS: ADBKeyBoard package matches the official project
+PASS: IME component matches the official project
+PASS: download URL is the official v2.4-dev release asset
+PASS: expected SHA-256 matches the verified download
+PASS: expected size matches the verified download
+PASS: version matches aapt2 badging
+PASS: license is recorded as GPLv2, so the APK is downloaded on demand, never bundled
+PASS: plain ASCII text is ASCII
+PASS: empty text is ASCII
+PASS: Chinese text is not ASCII
+PASS: mixed text is not ASCII
+PASS: base64 of 你好 is the known vector
+PASS: base64 of Hi is the known vector
+PASS: ASCII text command is exact
+PASS: spaces become %s in the text command
+PASS: Chinese text goes out as a base64 broadcast
+PASS: mixed text also uses the base64 broadcast
+PASS: enable command is exact
+PASS: set command is exact
+PASS: restore command returns to the recorded IME
+PASS: installed probe is exact
+PASS: current IME probe is exact
+PASS: default IME output is trimmed
+PASS: pm list output detects the installed IME
+PASS: pm list output without the package is not installed
+PASS: current IME check matches with trailing newline
+PASS: another IME is not the ADBKeyBoard IME
+TV KEYBOARD PASSED: 27 checks.
+PASS: back is key 4
+PASS: home is key 3
+PASS: menu is key 82
+PASS: confirm is key 23
+PASS: bare open is confirm, not a launch
+PASS: direction keys
+PASS: volume keys
+PASS: volume up by contains rule
+PASS: volume down by contains rule
+PASS: mute is key 164
+PASS: play and pause
+PASS: fast forward and rewind
+PASS: next and previous episode
+PASS: close tv is discrete sleep 223, not toggle
+PASS: power off is discrete sleep 223
+PASS: open tv is discrete wakeup 224, not a launch
+PASS: power on is discrete wakeup 224
+PASS: open app strips the prefix
+PASS: launch query keeps the app name
+PASS: start prefix launches
+PASS: search strips the prefix
+PASS: short search prefix works
+PASS: find prefix works
+PASS: bare search is an empty query
+PASS: plain text falls back to search
+PASS: search keeps the raw text
+PASS: later candidate can win when the first is only search text
+PASS: launch beats a later key candidate
+PASS: trailing punctuation is stripped
+PASS: spaces are stripped before matching
+PASS: full-width punctuation is stripped
+PASS: empty candidate is none
+PASS: null candidates is none
+PASS: empty list is none
+PASS: recognition language is zh-CN
+PASS: three recognition candidates are requested
+PASS: normalize drops spaces and punctuation
+VOICE COMMAND PASSED: 37 checks.
+DISCOVERY INDEX PASSED: 13 checks
+REMOTE ROUTE CHECKS PASSED
+PASS: no movement sends nothing
+PASS: swipe right is KEYCODE_DPAD_RIGHT
+PASS: swipe left is KEYCODE_DPAD_LEFT
+PASS: swipe down is KEYCODE_DPAD_DOWN
+PASS: swipe up is KEYCODE_DPAD_UP
+PASS: just under threshold sends nothing
+PASS: dominant horizontal axis wins
+PASS: dominant vertical axis wins
+PASS: consume keeps one threshold of remainder on the dominant axis
+PASS: consume keeps vertical remainder when vertical dominates
+PASS: short still press is a tap
+PASS: press past tap time is not a tap
+PASS: press that moved is not a tap
+PASS: held still press is a long press
+PASS: press under long-press time is not a long press
+PASS: press that moved is not a long press
+PASS: swipe threshold is 48dp
+PASS: tap movement limit is 12dp
+PASS: tap time limit is 350ms
+PASS: long-press time is 500ms
+PASS: repeat interval floor is 110ms
+TOUCHPAD PASSED: 21 checks.
+HOLD REPEATER PASSED: 180 ms cadence, release and focus loss stop
+Stability passed: 14
+PASS: AUTH, key persistence, shell, nonzero exit, channel multiplexing, sync push/list/pull, UTF-8, binary integrity, permission error, screenshot, shell quoting
+PASS: AUTH, key persistence, shell, nonzero exit, channel multiplexing, sync push/list/pull, UTF-8, binary integrity, permission error, screenshot, shell quoting
+PASS: invalid checksum rejected
+ALL PROTOCOL TESTS PASSED (including reconnect with persisted keys).

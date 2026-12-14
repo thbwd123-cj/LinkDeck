@@ -165,6 +165,8 @@ public final class AdbClient implements Closeable {
     reader.start();
   }
 
+  boolean hasActiveChannels() { return !channels.isEmpty(); }
+  volatile String keyboardScope = "session:"+UUID.randomUUID();
   public boolean isConnected() {
     return connected && !socket.isClosed();
   }
@@ -443,7 +445,7 @@ public final class AdbClient implements Closeable {
 
   public static final class Entry {
     public String name;
-    public long size, mtime;
+    public long size, mtime, exactSize=-1;
     public int mode;
 
     public boolean directory() {
