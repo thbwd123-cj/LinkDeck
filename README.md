@@ -1,98 +1,21 @@
-# 轻连 LinkDeck
+# 轻连 LinkDeck 0.22.0
 
-轻连是一款 Android 手机端工具，用于连接支持 ADB 的 Android 电视或电视盒子。当前源码对应 **0.19.26（versionCode 74）**。手机需要 Android 8.0 及以上；电视兼容性取决于系统、厂商固件和授权情况。
+Android 手机端电视助手，支持 Android 8.0 及以上。新增场景、桌面快捷方式和四个快捷设置开关。详见[功能、使用方法和升级注意事项](CHANGELOG-0.22.0.md)。
 
-**[下载 0.19.26 Beta 1 测试版 APK](https://github.com/thbwd123-cj/LinkDeck/raw/refs/heads/release/0.19.26-beta.1/preview/LinkDeck-0.19.26-preview.apk)**
+## 编译和检查
 
-独立包名，可与正式版并存。需重新授权，尚未经过真机验证。请保留正式版。
-
-SHA-256 `3b00a2e782eb7913dc690be512150e89237ef3348c4164a42b8825af1bdf0629`
-
-## 0.19.26 稳定性更新
-
-见 [更新与测试说明](CHANGELOG-0.19.26.md)。构建完成后执行 `bash tests/stability_1926.sh`。以下为历版说明。
-
-## 0.19.12 主按钮亮面化
-
-按 0.19.11 真机截图对照原型：主按钮与底部选中项改成亮面渐变填充、深色字，与原型 .big-btn / .tab.active 一致；其余按钮不动。详细验证范围与真机待验项目见 `CHANGELOG-0.19.12.md`。
-
-## 0.19.11 极光调优
-
-按 0.19.10 真机截图对照原型再调一轮：光斑改回原型径向渐变、底色改纵向渐变、卡片加白色斜向高光、方向盘盘面加左上受光。页面布局和业务功能不变。详细验证范围与真机待验项目见 `CHANGELOG-0.19.11.md`。
-
-## 0.19.10 补漏
-
-把 0.19.9 的弹窗染色补到单选与多选弹窗：选颜色主题、批量核验更新在云白下不再是白字。页面布局和业务功能不变。详细验证范围与真机待验项目见 `CHANGELOG-0.19.10.md`。
-
-## 0.19.9 两项修补
-
-统一修复所有 `setItems` 弹窗的主题文字颜色（云白深字、深色浅字），加强极光双光斑、玻璃透光与边缘亮线、方向盘及按键辉光。页面布局和业务功能不变。详细验证范围与真机待验项目见 `CHANGELOG-0.19.9.md`。
-
-## 0.19.8 界面更新
-
-采用原生极光玻璃外观：深青夜空、缓慢流动的主题光晕、背景模糊玻璃卡片、悬浮胶囊导航、状态信号灯、立体圆盘及横向音量摇杆。五页顺序、按钮位置、业务入口与操作方式保持 0.19.7；青蓝、松绿、紫罗兰、琥珀及云白五套主题沿用原偏好标识和保存逻辑。
-
-原型中的虚构设备、预览数据、频道和语音等演示控件没有加入应用。背景模糊只处理程序自身绘制的极光，不采集屏幕内容，不模糊文字，不新增权限。系统关闭动画或启用“减少动态效果”时停止流动；退出前台时停止背景动画。
-
-本版完成构建、主机回归与签名/版本静态核对；尚未进行真机显示、TalkBack、主题冷启动及实际覆盖安装验证。
-
-## 配色
-
-设置 → 界面与配色 → 颜色主题。可选择青蓝（默认）、松绿、紫罗兰、琥珀；选择后立即刷新当前页面并保存，重启后沿用。原有四套深色主题之外，新增「云白 · 浅色」。
-
-## 功能
-
-- 同网段候选地址发现、传统网络 ADB 与受支持设备的无线调试配对。
-- ADB 遥控，以及手机具备红外发射器时的独立红外遥控；可管理设备地址。
-- 电视应用列表、安装和已收录来源的更新检查，文件传输与命令输出。
-- 一键清理：请求电视系统回收应用缓存，并比较清理前后的可用空间。
-- Aerial TV 桌面管理、版本回退及诊断；实际权限和兼容性因设备而异。
-
-一键清理依赖电视系统支持和权限，空间差值受系统其他活动影响；不会主动清除应用数据或卸载应用。USB OTG 直连尚未实现。真实手机和电视上的验证情况见本版说明。
-
-## 工程结构
-
-- `app/src/main/`：Android 手机应用源码、资源和清单。
-- `helper/src/`：运行于兼容电视的只读应用元数据助手。
-- `third_party/`：构建所需第三方组件及其源代码、二进制和许可资料。
-- `tests/`：主机侧测试及部分 Android 运行测试源码。
-- `build.py`：无需 Gradle 的构建脚本；`package_source.py` 用于项目内部源码打包。
-
-此工程**不是 Gradle 工程**。需要 Python 3、Java 17 或更高版本、`keytool` 及可用网络；首次构建会下载 Android 36 平台、Android 构建工具、ECJ 和 D8 8.6.27。部分测试还需下载 JSON 依赖。D8 及特定第三方依赖有固定 SHA-256 检查，其他构建工具的获取方式见 `build.py`。
-
-## 构建 APK
-
-此仓库不包含签名私钥。先在安全的本机位置准备一个 Android 签名密钥；通过交互式提示设置密码，例如：
+使用 Linux、Python 3.10+ 和 JDK 17 或更新版本。首次构建需下载工具链。源码包不含签名密钥。
 
 ```bash
-keytool -genkeypair -keystore /安全位置/your-key.jks -alias linkdeck -keyalg RSA -keysize 2048 -validity 10000
+LINKDECK_UNSIGNED_ONLY=1 python3 build.py --toolchain .toolchain
+ANDROID_JAR=.toolchain/platform/android-36/android.jar JSON_JAR=/path/to/json.jar bash tests/regression_0210.sh
 ```
 
-将下面两项设置为该密钥库的实际密码，使用系统支持的安全方式设置环境变量；不要将密码写入源码或提交到 GitHub。替换示例路径后运行：
+JSON_JAR 指向 org.json 的 JVM 实现。正式构建需由持有原密钥的维护者在本地设置 LINKDECK_STORE_PASSWORD 和 LINKDECK_KEY_PASSWORD，再运行以下命令。
 
 ```bash
-# 预先在本机安全设置 LINKDECK_STORE_PASSWORD 与 LINKDECK_KEY_PASSWORD
-python3 build.py --release-keystore /安全位置/your-key.jks --release-alias linkdeck
+python3 build.py --release-keystore /path/to/original.jks --release-alias linkdeck
+python3 tests/widget_apk.py .toolchain/build-tools-36/android-16/aapt dist/LinkDeck-0.22.0.apk
 ```
 
-完成后 APK 位于 `dist/`。**新生成的密钥不能覆盖安装原有轻连 APK**；如需保留已有应用数据并覆盖升级，必须使用原签名密钥。密钥、密码、个人设备记录均不要上传到 GitHub。源码包不含原密钥；请单独保管现有原密钥备份。
-
-运行主机侧检查（需准备脚本要求的工具和依赖）：
-
-```bash
-python3 tests/unified_test.py
-python3 tests/focused_0192.py
-python3 tests/cache_clean_test.py
-```
-
-这些测试不能替代手机、电视、TalkBack 和红外实机验证。少数使用官方 APK 的测试需要额外测试样本，缺失时会按脚本提示跳过。
-
-## 上传 GitHub
-
-解压源码包，新建仓库后上传解压出的 `LinkDeck` 文件夹**里面的文件和文件夹**，使 `README.md` 位于仓库根目录；不要仅把 ZIP 当作唯一源码文件上传。确保 `.gitignore` 一并上传，它通常是隐藏文件。不要上传 `signing/`、任何签名密钥、密码或本机 `.toolchain/`、`build/`、`dist/`。
-
-GitHub 网页上传大量文件可能需要分批；也可在电脑上通过 Git 提交整个解压目录。公开仓库前请复查每个文件和提交历史，尤其不要把历史源码包或密钥一起上传。
-
-## 许可
-
-项目自身使用 Apache License 2.0，许可证文本见仓库根目录的 `LICENSE` 文件。第三方组件各自的许可和声明见 `app/src/main/assets/THIRD_PARTY_NOTICES.txt`、`app/src/main/assets/licenses/` 及 `third_party/`。
+本次版本以 0.21.0 正式发布附件为基线。执行 bash tests/ci22.sh 可完成无签名编译和回归检查。较早版本测试脚本保留供参考，部分历史测试需要另备测试证书及 QA_SIGN_PASSWORD。请勿将私钥提交到仓库。

@@ -6,7 +6,7 @@ Usage: python3 build.py [--toolchain /path/to/existing/toolchain]
 import argparse, hashlib, os, pathlib, shutil, subprocess, urllib.request, zipfile, re
 
 ROOT=pathlib.Path(__file__).resolve().parent
-VERSION='0.19.26'
+VERSION='0.22.0'
 assert re.search(r'NAME = \"'+re.escape(VERSION)+r'\"', (ROOT/'app/src/main/java/cn/linkdeck/adb/AppVersion.java').read_text()), 'UI/report version differs from APK version'
 parser=argparse.ArgumentParser();parser.add_argument('--toolchain',type=pathlib.Path,default=ROOT/'.toolchain');parser.add_argument('--release-keystore',type=pathlib.Path);parser.add_argument('--release-alias',default='linkdeck');parser.add_argument('--storepass-env',default='LINKDECK_STORE_PASSWORD');parser.add_argument('--keypass-env',default='LINKDECK_KEY_PASSWORD');args=parser.parse_args()
 TC=args.toolchain.resolve();TC.mkdir(parents=True,exist_ok=True)
@@ -55,7 +55,7 @@ with zipfile.ZipFile(BUILD/'classes.jar','w') as z:
     for p in (BUILD/'classes').rglob('*.class'):z.write(p,p.relative_to(BUILD/'classes'))
 run(JAVA,'-cp',R8,'com.android.tools.r8.D8','--release','--min-api','26','--lib',ANDROID,'--output',BUILD/'dex',BUILD/'classes.jar',CONSCRYPT,SPAKE)
 run(BT/'aapt2','compile','--dir',ROOT/'app/src/main/res','-o',BUILD/'resources.zip')
-run(BT/'aapt2','link','-o',BUILD/'unsigned.apk','-I',ANDROID,'--manifest',ROOT/'app/src/main/AndroidManifest.xml','--version-code','74','--version-name',VERSION,'-A',ROOT/'app/src/main/assets',BUILD/'resources.zip')
+run(BT/'aapt2','link','-o',BUILD/'unsigned.apk','-I',ANDROID,'--manifest',ROOT/'app/src/main/AndroidManifest.xml','--version-code','81','--version-name',VERSION,'-A',ROOT/'app/src/main/assets',BUILD/'resources.zip')
 with zipfile.ZipFile(BUILD/'unsigned.apk','a',compression=zipfile.ZIP_DEFLATED) as z:
     for p in (BUILD/'dex').glob('*.dex'):z.write(p,p.name)
     for p in (ROOT/'third_party/conscrypt/jni').rglob('*.so'):z.write(p,'lib/'+str(p.relative_to(ROOT/'third_party/conscrypt/jni')))
@@ -66,11 +66,11 @@ with zipfile.ZipFile(BUILD/'unsigned.apk','a',compression=zipfile.ZIP_DEFLATED) 
 run(BT/'zipalign','-f','4',BUILD/'unsigned.apk',BUILD/'aligned.apk')
 if os.environ.get("LINKDECK_UNSIGNED_ONLY")=="1":
     print("Unsigned APK:",BUILD/"aligned.apk");raise SystemExit(0)
-KEY=args.release_keystore.resolve() if args.release_keystore else ROOT/'signing/linkdeck-test.jks'
+KEY=args.release_keystore.resolve() if args.release_keystore else None
 if args.release_keystore and (not KEY.is_file() or not os.environ.get(args.storepass_env) or not os.environ.get(args.keypass_env)):raise RuntimeError('Release keystore and password environment variables must be configured; values are never printed')
-if not KEY.exists():
+if not KEY or not KEY.exists():
     raise RuntimeError('Signing keystore is missing. Restore the original private keystore before building an update; do not generate a replacement key for an installed app.')
 APK=DIST/('LinkDeck-'+VERSION+'.apk')
-run(BT/'apksigner','sign','--ks',KEY,'--ks-key-alias',args.release_alias,'--ks-pass',('env:'+args.storepass_env if args.release_keystore else 'pass:android'),'--key-pass',('env:'+args.keypass_env if args.release_keystore else 'pass:android'),'--out',APK,BUILD/'aligned.apk')
+run(BT/'apksigner','sign','--ks',KEY,'--ks-key-alias',args.release_alias,'--ks-pass','env:'+args.storepass_env,'--key-pass','env:'+args.keypass_env,'--out',APK,BUILD/'aligned.apk')
 run(BT/'apksigner','verify','--verbose',APK)
 print('Built:',APK);print('SHA-256:',hashlib.sha256(APK.read_bytes()).hexdigest())
