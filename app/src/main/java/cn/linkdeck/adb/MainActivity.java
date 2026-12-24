@@ -36,7 +36,11 @@ public class MainActivity extends Activity {
   private final ExecutorService work = Executors.newSingleThreadExecutor(),
       keys = Executors.newSingleThreadExecutor(),
       catalogWork = Executors.newSingleThreadExecutor();
-  private final Handler ui = new Handler(Looper.getMainLooper());
+  private volatile boolean disposed;
+  private final Handler ui = new Handler(Looper.getMainLooper()){
+    @Override public void dispatchMessage(android.os.Message m){if(!disposed)super.dispatchMessage(m);}
+    @Override public boolean sendMessageAtTime(android.os.Message m,long time){return !disposed&&super.sendMessageAtTime(m,time);}
+  };
   private volatile AdbClient adb;
   private void switchClient(AdbClient next) {
     synchronized(keyQueue) {
@@ -65,6 +69,8 @@ public class MainActivity extends Activity {
   private WirelessAdb activePairing;
   private AlertDialog pairingDialog;
   private LanDiscovery discovery;
+  private AlertDialog widgetSearchDialog;
+  private AtomicBoolean searchCancelled;
   private LinearLayout connectionPanel, connectionManager;
   private String installExpectedPackage;
   private AlertDialog aerialCenterDialog, haloCenterDialog, genericDialog;
@@ -86,6 +92,10 @@ public class MainActivity extends Activity {
       };
   private AdbIdentity identity;
   private AppCatalog catalog;
+  private synchronized AppCatalog appCatalog(){
+    if(catalog==null)catalog=new AppCatalog(getApplicationContext());
+    return catalog;
+  }
   private String catalogDevice = "", catalogMessage = "连接后读取应用名称与图标";
   private boolean metadataLoading;
   private final Set<String> favorites = new HashSet<>(),
@@ -174,10 +184,10 @@ public class MainActivity extends Activity {
     UiPalette.select(getSharedPreferences("linkdeck", MODE_PRIVATE).getString("color_theme","original"));
     setTheme(getResources().getIdentifier(UiPalette.themeName(),"style",getPackageName()));
     super.onCreate(state);
+    updates=new PhoneUpdates(this);
     prefs = getSharedPreferences("linkdeck", MODE_PRIVATE);
     if(state!=null)installExpectedPackage=state.getString("expectedPackage");
     journal = TaskJournal.get(this);
-    catalog = new AppCatalog(this);
     host = prefs.getString("host", "");
     draftHost = host;
     draftPort = prefs.getString("port", "5555");
@@ -187,12 +197,13 @@ public class MainActivity extends Activity {
     restoreSession();
     show(state == null ? 0 : state.getInt("page", 0));
     if (sharedUri != null) consumeShared();
+    if(state==null)quickIntent(getIntent());
   }
 
   @Override
   public void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
-    setIntent(intent);
+    setIntent(intent);quickIntent(intent);
     if (Intent.ACTION_SEND.equals(intent.getAction())) {
       sharedUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
       consumeShared();
@@ -202,7 +213,7 @@ public class MainActivity extends Activity {
   @Override
   public void onResume() {
     super.onResume();
-    resumed = true;
+    resumed = true;updates.front=true;ui.postDelayed(updates::auto,3500);
     if (ConnectionService.session != null
         && Build.VERSION.SDK_INT >= 33
         && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -214,7 +225,7 @@ public class MainActivity extends Activity {
 
   @Override
   public void onPause() {
-    resumed = false;
+    resumed = false;updates.front=false;
     stopVoiceListening();
     ui.removeCallbacks(connectionMonitor);
     super.onPause();
@@ -254,12 +265,15 @@ public class MainActivity extends Activity {
 
   @Override
   public void onDestroy() {
+    disposed=true;connectionCancelled=true;updates.close();
     super.onDestroy();
     stopVoiceListening();
     ui.removeCallbacksAndMessages(null);
-    if (connectingClient != null) connectingClient.close();
+    AdbClient pending=connectingClient;if(pending!=null)pending.close();
     if(activePairing!=null)activePairing.cancel();
     if(pairingDialog!=null)pairingDialog.dismiss();
+    if(searchCancelled!=null)searchCancelled.set(true);
+    if(widgetSearchDialog!=null)widgetSearchDialog.dismiss();
     if(discovery!=null)discovery.close();
     if (connectionDialog != null) connectionDialog.dismiss();
     if (commandResultDialog != null) commandResultDialog.dismiss();
@@ -297,6 +311,7 @@ public class MainActivity extends Activity {
   private void restoreSession() {
     ConnectionService.Session saved = ConnectionService.session;
     if (saved == null || !saved.client.isConnected()) return;
+    if(adb!=saved.client){iconsPending.clear();iconsFailed.clear();metadataLoading=false;appLoaded=false;selected.clear();}
     switchClient(saved.client);
     capabilitySnapshot=saved.capabilities;capabilityClient=saved.client;
     host = saved.host;
@@ -306,8 +321,16 @@ public class MainActivity extends Activity {
     properties.clear();
     properties.putAll(saved.properties);
     applyDeviceInfo(saved.port);
+    bindExtras(saved);
   }
 
+  private void bindExtras(ConnectionService.Session s){
+    if(!QuickControl.live(s))return;
+    try{
+      QuickControl.bind(this,s,catalogDevice);irProfile=null;
+      favorites.clear();favorites.addAll(prefs.getStringSet(favoritesKey(),Collections.emptySet()));
+    }catch(RuntimeException ignored){}
+  }
   private void applyDeviceInfo(String connectedPort) {
     if(adb!=null) {
       try {
@@ -345,6 +368,7 @@ public class MainActivity extends Activity {
         restoreSession();
         if(connected()){show(page);return;}
       }
+      if(ConnectionService.managing())return;
       afterConnectPage = page;
       connect(true);
       return;
@@ -355,7 +379,7 @@ public class MainActivity extends Activity {
         () -> {
           boolean healthy;
           try {
-            healthy = current.shell(":", 5000).exitCode == 0;
+            healthy = current.healthyIfIdle(15000);
           } catch (Exception e) {
             healthy = false;
           }
@@ -366,7 +390,7 @@ public class MainActivity extends Activity {
                 if (isFinishing() || isDestroyed() || current != adb) return;
                 if (!ok && !busy && !current.hasActiveChannels() && prefs.getBoolean("resume_connection", false)) {
                   current.close();
-                  if (resumed && !busy) {
+                  if (resumed && !busy && !ConnectionService.managing()) {
                     afterConnectPage = page;
                     connect(true);
                   }
@@ -723,7 +747,7 @@ public class MainActivity extends Activity {
   }
 
   private boolean connected() {
-    return adb != null && adb.isConnected();
+    AdbClient current=adb;return current!=null&&current.isConnected();
   }
 
   private void require() throws IOException {
@@ -809,11 +833,18 @@ public class MainActivity extends Activity {
                   if (connectionDialog != null) connectionDialog.dismiss();
                   connectionDialog = null;
                   connectingClient = null;
+                  if(connectionCancelled)return;
                 }
                 if (err != null) {
                   if(name.equals("配对无线调试")&&activePairing!=null&&activePairing.cancelled()){activePairing=null;toast("已取消配对");}
                   else if(err instanceof BatchFailure){selected.clear();renderApps();dialog("批量处理结果",message(err));}
                   else if(name.startsWith("连接设备")&&!connectionCancelled&&approvalCause(err)!=null)approvePeer(taskHost,taskPort,approvalCause(err).fingerprint);
+                  else if(name.startsWith("连接设备")&&!connectionCancelled){
+                    String detail=message(err);
+                    new DeckDialogBuilder(this).setTitle("连接未完成").setMessage(ScenePolicy.hint(detail)+"\n\n"+detail)
+                      .setPositiveButton("连接诊断",(d,w)->diagnose(taskHost,taskPort))
+                      .setNeutralButton("重新查找",(d,w)->discoverDevices()).setNegativeButton("关闭",null).show();
+                  }
                   else if (err instanceof CommandFailure)
                     showCommandResult(((CommandFailure) err).record);
                   else if (!(name.startsWith("连接设备") && connectionCancelled))
@@ -966,7 +997,20 @@ public class MainActivity extends Activity {
     final int succeeded,failed;
     BatchFailure(int success,int failure,String report){super(report);succeeded=success;failed=failure;}
   }
-  private void settingsMenu(){new DeckDialogBuilder(this).setTitle("设置").setItems(new String[]{"界面与配色","后台连接设置","任务与记录","恢复中心","设备能力报告","连接向导与支持范围","关于轻连","开源组件与许可"},(d,w)->{if(w==0)appearance();else if(w==1)backgroundHelp();else if(w==2)taskCenter();else if(w==3)recovery();else if(w==4)capabilityReport();else if(w==5)connectionWizard();else if(w==6)dialog("关于轻连","版本 "+AppVersion.NAME+"。支持 ADB 与纯红外遥控、应用管理与安装、文件传输和命令回显。电视功能以实际授权为准。支持一键清理应用缓存，不清除用户数据与登录；能否清理取决于电视授权，结果以实际返回为准。");else licenses();}).setNegativeButton("关闭",null).show();}
+  private PhoneUpdates updates;
+  boolean updateBusy(){return busy;}
+  private void settingsMenu(){new DeckDialogBuilder(this).setTitle("设置").setItems(new String[]{"界面与配色","后台连接设置","任务与记录","恢复中心","设备能力报告","连接向导与支持范围","关于轻连","轻连更新","桌面遥控器","开源组件与许可"},(d,w)->{if(w==0)appearance();else if(w==1)backgroundHelp();else if(w==2)taskCenter();else if(w==3)recovery();else if(w==4)capabilityReport();else if(w==5)connectionWizard();else if(w==6)dialog("关于轻连","版本 "+AppVersion.NAME+"。支持 ADB 与纯红外遥控、应用管理与安装、文件传输和命令回显。电视功能以实际授权为准。支持一键清理应用缓存，不清除用户数据与登录；能否清理取决于电视授权，结果以实际返回为准。");else if(w==7)updates.options();else if(w==8)chooseWidget();else licenses();}).setNegativeButton("关闭",null).show();}
+  private void chooseWidget(){
+    new DeckDialogBuilder(this).setTitle("添加桌面遥控器").setItems(new String[]{"4×1   迷你 · 电源与音量","4×2   标准 · 导航与音量","4×4   完整 · 收藏应用与设备状态"},(d,i)->{
+      try{
+        android.appwidget.AppWidgetManager m=android.appwidget.AppWidgetManager.getInstance(this);
+        if(m.isRequestPinAppWidgetSupported()&&m.requestPinAppWidget(new ComponentName(this,RemoteWidget.TYPES[i]),null,null)){
+          toast("添加后点击组件齿轮绑定电视");return;
+        }
+      }catch(RuntimeException ignored){}
+      dialog("从桌面添加","长按手机桌面空白处，在小组件或窗口小工具中找到轻连，添加后点齿轮设置。");
+    }).setNegativeButton("关闭",null).show();
+  }
   private void openConnectionManager(){if(page!=0)show(0);if(connectionPanel!=null){connectionPanel.setVisibility(View.VISIBLE);connectionManager.post(()->{connectionManager.requestRectangleOnScreen(new Rect(0,0,connectionManager.getWidth(),Math.min(connectionManager.getHeight(),dp(300))),true);hostInput.requestFocus();});}}
   private void chooseInstall(String pkg){installExpectedPackage=pkg;new DeckDialogBuilder(this).setTitle(pkg==null?"安装 / 更新": "更新此应用").setItems(new String[]{"选择手机已安装应用","选择 APK 文件"},(d,w)->{if(w==0)phoneApps();else pick(100);}).setNegativeButton("取消",(d,w)->installExpectedPackage=null).setOnCancelListener(d->installExpectedPackage=null).show();}
   private void aerialEntry(LinearLayout parent){LinearLayout c=card(parent);LinearLayout r=row();r.addView(text("Aerial TV",15,INK),new LinearLayout.LayoutParams(0,-2,1));TextView open=button("桌面管理  ›",false,()->aerialCenter());open.setTextSize(12);r.addView(open);c.addView(r);}
@@ -1048,7 +1092,7 @@ public class MainActivity extends Activity {
   private WirelessAdb.ApprovalRequired approvalCause(Throwable error){for(Throwable t=error;t!=null;t=t.getCause())if(t instanceof WirelessAdb.ApprovalRequired)return (WirelessAdb.ApprovalRequired)t;return null;}
   private void approvePeer(String h,String p,String fingerprint){
     if(prefs.getString("paired-host:"+peerKey(h),"").isEmpty()){dialog("需要先配对","此地址没有本机配对记录，请使用连接向导。没有发送控制命令。");return;}
-    new DeckDialogBuilder(this).setTitle("核对首次加密连接").setMessage("配对已完成。首次连接还需要确认目标是你刚操作的电视。\n地址："+h+":"+p+"\n\n公钥 SHA-256：\n"+fingerprint+"\n\n确认后记住该身份；后续若身份变化会停止连接，不会静默信任新设备。当前尚未发送遥控或管理命令。").setNegativeButton("取消",null).setPositiveButton("连接此设备",(d,w)->{if(!h.equals(host)||!p.equals(prefs.getString("port","5555"))){dialog("地址已经变化","请重新选择目标电视后连接。");return;}prefs.edit().putString("tls-pin:"+peerKey(h),fingerprint).apply();connect(true);}).show();
+    new DeckDialogBuilder(this).setTitle("核对首次加密连接").setMessage("配对已完成。首次连接还需要确认目标是你刚操作的电视。\n地址："+h+":"+p+"\n\n公钥 SHA-256：\n"+fingerprint+"\n\n确认后记住该身份；后续若身份变化会停止连接，不会静默信任新设备。当前尚未发送遥控或管理命令。").setNegativeButton("取消",null).setPositiveButton("连接此设备",(d,w)->{if(!h.equals(host)||!p.equals(prefs.getString("port","5555"))){dialog("地址已经变化","请重新选择目标电视后连接。");return;}prefs.edit().putString("tls-pin:"+peerKey(h),fingerprint).apply();connect(true,true);}).show();
   }
   private void discoverDevices(){
     if(busy){toast("请等待当前任务完成");return;}
@@ -1058,7 +1102,7 @@ public class MainActivity extends Activity {
     LinearLayout list=column();ScrollView scroll=new ScrollView(this);scroll.addView(list);
     panel.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(dp(340),getResources().getDisplayMetrics().heightPixels/3)));
     AlertDialog modal=new DeckDialogBuilder(this).setTitle("查找电视").setView(panel)
-        .setNegativeButton("取消",null).setPositiveButton("手动输入",(d,w)->openConnectionManager()).create();
+        .setNeutralButton("已存电视",(d,w)->deviceBook()).setNegativeButton("取消",null).setPositiveButton("手动输入",(d,w)->openConnectionManager()).create();
     // One button per endpoint across subnet scan and mDNS. Only devices
     // found by this search are listed; saved devices live in device management.
     Set<String> shown=new HashSet<>();
@@ -1070,16 +1114,21 @@ public class MainActivity extends Activity {
       if(finished[0]&&finished[1]){
         int total=counts[0]+counts[1];
         status.setText((total==0
-            ?"没找到电视。确认电视已开机、和手机同一 Wi-Fi，或手动输入电视地址。"
-            :"查找完成，点选设备连接。")+scopeText[0]+scanError[0]+discoveryError[0]);
+            ?"未发现调试服务。创维、酷开请先唤醒电视，确认网络调试和同网连接。可在已存电视中诊断，或从电视网络设置查看新 IP 后手动连接。"
+            :"点选设备连接。")+scopeText[0]+scanError[0]+discoveryError[0]);
       }else if(finished[0]){
         status.setText("同网段扫描完成"+scopeText[0]+"，自动发现还在继续…");
       }else if(finished[1]){
         status.setText("自动发现完成，同网段扫描还在继续"+scopeText[0]+"…");
       }
     };
+    if(searchCancelled!=null)searchCancelled.set(true);
+    if(widgetSearchDialog!=null)widgetSearchDialog.dismiss();
+    widgetSearchDialog=modal;searchCancelled=cancelled;
     modal.setOnDismissListener(d->{
       cancelled.set(true);
+      if(widgetSearchDialog!=modal)return;
+      widgetSearchDialog=null;searchCancelled=null;
       if(discovery!=null){discovery.close();discovery=null;}
     });
     modal.show();
@@ -1121,15 +1170,18 @@ public class MainActivity extends Activity {
     final String preferred=prefs.getString("connect_mode","legacy").equals("legacy")?prefs.getString("host",""):"";
     work.execute(()->{
       try{
-        LegacySubnetScanner.scan(getApplicationContext(),cancelled,preferred,ip->ui.post(()->{
+        LegacySubnetScanner.Result result=LegacySubnetScanner.scan(getApplicationContext(),cancelled,preferred,ip->ui.post(()->{
           if(!modal.isShowing()||!shown.add(ip+":5555"))return;
           counts[0]++;
-          addButton(list,"候选设备 · "+ip+":5555",false,()->{
+          addButton(list,(ip.equals(preferred)?"上次地址 · ":"候选设备 · ")+ip+":5555",false,()->{
             modal.dismiss();prefs.edit().putString("connect_mode","legacy").apply();
             draftHost=ip;draftPort="5555";show(0);hostInput.setText(ip);portInput.setText("5555");connect(false);
           });
-        }),scope->ui.post(()->{scopeText[0]="（"+scope+"）";refreshStatus.run();}));
-        ui.post(()->{finished[0]=true;refreshStatus.run();});
+        }),new LegacySubnetScanner.Scope(){
+          public void onScope(String text){ui.post(()->{scopeText[0]="（"+text+"）";refreshStatus.run();});}
+          public void progress(int n,int total){ui.post(()->{if(modal.isShowing())status.setText("正在查找 "+n+" / "+total+scopeText[0]);});}
+        });
+        ui.post(()->{finished[0]=true;scopeText[0]+=" 已检查 "+result.checked+"/"+result.total;if(result.checked<result.total)scanError[0]=" 查找超时，部分地址未检查";refreshStatus.run();});
       }catch(Exception e){
         ui.post(()->{
           finished[0]=true;
@@ -1152,10 +1204,28 @@ public class MainActivity extends Activity {
     if(capabilityClient!=adb||capabilitySnapshot==null){if(!requestConnection())return;refreshCapabilities();return;}
     final DeviceCapabilities.Snapshot snapshot=capabilitySnapshot;TextView text=text((connected()?"":"上次连接结果，仅供回看；当前未验证。\n\n")+snapshot.display(),13,INK);text.setTextIsSelectable(true);text.setPadding(dp(20),dp(8),dp(20),dp(8));ScrollView scroll=new ScrollView(this);scroll.addView(text);new DeckDialogBuilder(this).setTitle("设备能力报告").setView(scroll).setNegativeButton("关闭",null).setNeutralButton("导出脱敏报告",(d,w)->previewCompatibilityExport(snapshot)).setPositiveButton("重新检测",(d,w)->refreshCapabilities()).show();
   }
-  private void refreshCapabilities(){if(!requestConnection())return;final AdbClient target=adb;final DeviceCapabilities.Snapshot[] value={null};run("检测设备能力",()->{value[0]=inspectCapabilities(target);return "";},()->{if(adb!=target)return;capabilitySnapshot=value[0];capabilityClient=target;if(ConnectionService.session!=null&&ConnectionService.session.client==target)ConnectionService.session.capabilities=value[0];show(page);capabilityReport();});}
+  private void refreshCapabilities(){if(!requestConnection())return;final AdbClient target=adb;final DeviceCapabilities.Snapshot[] value={null};run("检测设备能力",()->{value[0]=inspectCapabilities(target);return "";},()->{if(adb!=target)return;capabilitySnapshot=value[0];capabilityClient=target;ConnectionService.Session live=ConnectionService.session;if(live!=null&&live.client==target)live.capabilities=value[0];show(page);capabilityReport();});}
   private File compatibilityPending(){return new File(getFilesDir(),"compatibility_pending.json");}
   private void previewCompatibilityExport(DeviceCapabilities.Snapshot snapshot){try{String report=snapshot.export();new DeckDialogBuilder(this).setTitle("诊断报告导出预览").setMessage(report+"\n\n包含型号、品牌、系统与功能检查结果；不包含地址、序列号、配对码、公钥或原始命令输出。仅在你选择保存后写出文件，不会自动上传。").setNegativeButton("取消",null).setPositiveButton("选择保存位置",(d,w)->run("准备兼容报告导出",()->{writeDesktopFile(compatibilityPending(),report);ui.post(()->createDocument(108,"application/json","LinkDeck_compatibility.json"));return "";},null)).show();}catch(Exception e){dialog("报告暂不可用",message(e));}}
 
+  private void quickIntent(Intent i){
+    String action=i.getAction();
+    if("cn.linkdeck.adb.remote".equals(action)){show(1);return;}
+    if("cn.linkdeck.adb.home".equals(action)){show(0);return;}
+    if("cn.linkdeck.adb.connect".equals(action)){
+      if(connected()){show(1);return;}
+      if(ConnectionService.retry()){toast("正在恢复连接");return;}
+      if(prefs.getBoolean("resume_connection",false)){recoverConnection();return;}
+      if((prefs.getString("host","")+":"+prefs.getString("port","5555")).equals(prefs.getString("last22",""))&&prefs.getString("mode22","").equals(prefs.getString("connect_mode","legacy"))&&!prefs.getString("resume_identity","").isEmpty()){afterConnectPage=1;connect(true);return;}
+      show(0);openConnectionManager();return;
+    }
+    if("cn.linkdeck.adb.PIN".equals(action)){
+      String id=i.getStringExtra("shortcut");
+      i.removeExtra("shortcut");
+      if(id!=null&&id.matches("[a-f0-9-]{36}")&&(i.getFlags()&Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)==0)
+        QuickControl.shortcut(this,id);
+    }
+  }
   private void home() {
     LinearLayout hero=card(body);hero.setBackground(new GlassSurface(hero,(AuroraLayout)root,24,true));LinearLayout top=row();
     top.addView(new TvScene(this),new LinearLayout.LayoutParams(dp(112),dp(112)));
@@ -1163,6 +1233,11 @@ public class MainActivity extends Activity {
     info.addView(text(connected()?device:"让电视，触手可及",12,MUTED));gap(info,4);TextView addressHint=text(connected()?host+":"+prefs.getString("port","5555"):"手机与电视需在同一网络",11,MUTED);addressHint.setSingleLine(true);addressHint.setEllipsize(TextUtils.TruncateAt.MIDDLE);info.addView(addressHint);top.addView(info,new LinearLayout.LayoutParams(0,-2,1));hero.addView(top);
     TextView openRemote=button(connected()?"打开遥控":"查找电视",false,()->{if(connected())show(1);else discoverDevices();});openRemote.setTextColor(AuroraStyle.primaryText());GradientDrawable openBg=gradient(UiPalette.color(0xff195252),UiPalette.color(0xff102332),24);openBg.setStroke(dp(1),UiPalette.color(0xff327f84));openRemote.setBackground(new RippleDrawable(ColorStateList.valueOf(UiPalette.color(0x334ce1cd)),new DepthSurface(getResources().getDisplayMetrics().density,24,false,true),null));LinearLayout.LayoutParams op=full();op.topMargin=dp(8);hero.addView(openRemote,op);
     if(connected()){addButton(hero,"切换电视",false,()->deviceBook());gap(hero,9);TextView keep=text(ConnectionService.backgroundAvailable?"●  后台保持连接 · 点击查看设置":"●  仅当前连接 · 后台保持未启用",11,TEAL);keep.setOnClickListener(v->backgroundHelp());hero.addView(keep);}
+    LinearLayout shortcuts=card(body);
+    section(shortcuts,"场景与快捷操作",connected()?"当前电视 · "+device:"连接电视后即可创建场景和应用快捷方式");
+    pair(shortcuts,"一键场景",()->{if(requestConnection())new Scenes(this,ConnectionService.session,catalogDevice).open();},
+       "应用到桌面",()->{if(requestConnection())new Scenes(this,ConnectionService.session,catalogDevice).favorites();});
+    addButton(shortcuts,"下拉快捷开关 · 添加方法",false,()->dialog("手机快捷设置","下拉手机控制中心，点编辑，把轻连的电视遥控、快速连接、电视静音或电视电源拖入常用区域。电源操作需确认。部分系统会限制第三方开关。"));
     if (pendingInstall != null) {
       LinearLayout pending = card(body);
       section(pending, "已准备一个安装包", "连接后会重新检查系统与架构，再由你确认安装。");
@@ -1231,7 +1306,8 @@ public class MainActivity extends Activity {
     if(connected())gap(note, 2);else body.removeView(note);
   }
 
-  private void connect(boolean reuseAddress) {
+  private void connect(boolean reuseAddress) {connect(reuseAddress,false);}
+  private void connect(boolean reuseAddress,boolean approvedPairing) {
     if (busy) {
       toast("请等待当前任务完成");
       return;
@@ -1247,6 +1323,7 @@ public class MainActivity extends Activity {
       return;
     }
     prefs.edit().putBoolean("resume_connection", false).apply();
+    ConnectionService.disconnect(this);
     if (adb != null) adb.close();
     switchClient(null);
     host = h;
@@ -1303,7 +1380,6 @@ public class MainActivity extends Activity {
                         }));
             if (connectionCancelled) throw new IOException("连接已取消");
             ui.post(() -> connectionStage = "授权成功，正在读取电视信息…");
-            switchClient(next);
             String raw = next.shell("getprop").require();
             for (String l : raw.split("\n")) {
               if (l.startsWith("[") && l.contains("]: [")) {
@@ -1311,6 +1387,10 @@ public class MainActivity extends Activity {
                 properties.put(l.substring(1, at), l.substring(at + 4, l.length() - 1));
               }
             }
+            if(reuseAddress&&!approvedPairing&&(WidgetPolicy.identity(properties).isEmpty()||!WidgetPolicy.identity(properties).equals(prefs.getString("resume_identity","missing"))))
+              throw new IOException("请确认电视地址后手动连接一次");
+            if(connectionCancelled||!next.isConnected())throw new IOException("连接已结束");
+            switchClient(next);
             device =
                 properties.containsKey("ro.product.model") ? properties.get("ro.product.model") : h;
             try {
@@ -1338,7 +1418,7 @@ public class MainActivity extends Activity {
           try {
             boolean backgroundReady = ConnectionService.attach(this, adb, h, p, device, properties);
             if (!backgroundReady) ui.post(() -> dialog("后台连接未启用", (ConnectionService.lastStartError!=null?ConnectionService.lastStartError:"系统暂不允许启动后台服务。")+"当前页面仍可使用连接，离开应用后连接可能中断。"));
-            if(ConnectionService.session!=null)ConnectionService.session.capabilities=capabilitySnapshot;
+            ConnectionService.Session attached=ConnectionService.session;if(attached!=null&&attached.client==adb){attached.capabilities=capabilitySnapshot;bindExtras(attached);}
             if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED
@@ -1434,9 +1514,10 @@ public class MainActivity extends Activity {
   }
   private void remote() {
     LinearLayout mode=row();
-    String[] modes={"ir","adb"},modeLabels={"红外遥控","网络遥控"};
+    String[] modes={"ir","adb","hybrid"},modeLabels={"红外","网络","智能"};
     for(int i=0;i<modes.length;i++){final String value=modes[i];boolean selectedMode=remoteMode().equals(value);LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(0,-2,1);slot.setMargins(i==0?0:dp(3),0,i==modes.length-1?0:dp(3),0);TextView choice=button(modeLabels[i]+(selectedMode?" ✓":""),selectedMode,()->{prefs.edit().putString("remote_mode",value).putBoolean("ir_mode",!value.equals("adb")).apply();show(1);});choice.setContentDescription(modeLabels[i]+(selectedMode?"，当前模式":"，切换到此模式"));choice.setSelected(selectedMode);mode.addView(choice,slot);}
     body.addView(mode);gap(body,12);
+    if("hybrid".equals(remoteMode())){body.addView(text(connected()?"智能 · 当前通过网络遥控":"智能 · 离线使用已选红外码型",13,MUTED));gap(body,8);}
     if(irMode()&&activeIr()==null)addButton(body,"选择电视品牌与遥控码",true,()->chooseIrBrand());
     LinearLayout toolbar=row();TextView heading=text("方向控制",13,MUTED);toolbar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));android.widget.Switch large=new android.widget.Switch(this);large.setText("大按键");large.setTextColor(MUTED);large.setTextSize(12);large.setChecked(prefs.getBoolean("largeRemote",false));large.setOnCheckedChangeListener((v,on)->{prefs.edit().putBoolean("largeRemote",on).apply();show(1);});android.widget.Switch padMode=new android.widget.Switch(this);padMode.setText("触摸板");padMode.setTextColor(MUTED);padMode.setTextSize(12);padMode.setChecked(prefs.getBoolean("remote_touchpad",false));padMode.setOnCheckedChangeListener((v,on)->{prefs.edit().putBoolean("remote_touchpad",on).apply();show(1);});toolbar.addView(padMode);toolbar.addView(large);body.addView(toolbar);gap(body,12);
     FrameLayout pad=new FrameLayout(this);pad.setAddStatesFromChildren(true);pad.setBackground(new RemoteFace());int maximum=Math.min(getResources().getDisplayMetrics().widthPixels-dp(36),dp(prefs.getBoolean("largeRemote",false)?344:280));int diameter=Math.min(maximum,Math.max(dp(230),(int)(getResources().getDisplayMetrics().heightPixels*(prefs.getBoolean("largeRemote",false)?.44f:.38f))));
@@ -1488,8 +1569,8 @@ public class MainActivity extends Activity {
     input.addView(restore);
   }
 
-  private String remoteMode(){String mode=prefs.getString("remote_mode",prefs.getBoolean("ir_mode",false)?"ir":"adb");return "hybrid".equals(mode)?"ir":mode;}
-  private boolean irMode(){return prefs!=null&&!remoteMode().equals("adb");}
+  private String remoteMode(){String mode=prefs.getString("remote_mode",prefs.getBoolean("ir_mode",false)?"ir":"adb");return mode;}
+  private boolean irMode(){return prefs!=null&&("ir".equals(remoteMode())||("hybrid".equals(remoteMode())&&!connected()));}
   private File irProfileFile(){return new File(getFilesDir(),"remote-profile.ir");}
   private File irProfileFile(String choice){
     String id=choice.substring(7);
@@ -1679,7 +1760,10 @@ public class MainActivity extends Activity {
         .setPositiveButton("保存并使用",(d,w)->{
           if(prefs.edit().putString("ir_profile",choice).putString("ir_verified_choice_"+choice,verified)
             .putString("ir_failed_choice_"+choice,IrVerification.serialize(failed)).commit()){
-            rememberIrChoice(choice);irProfile=codes;show(1);
+            rememberIrChoice(choice);irProfile=codes;
+            String id22=QuickControl.scope(ConnectionService.session);
+            if(connected()&&!verified.isEmpty()&&!id22.isEmpty())prefs.edit().putString("verifiedIr:"+id22,choice).apply();
+            show(1);
           }else dialog("无法保存","验证结果未写入手机，请重试。");
         }).setNegativeButton("不保存",null).show();
       return;
@@ -1813,7 +1897,7 @@ public class MainActivity extends Activity {
   }
   private void remoteKey(int code){remoteKey(code,0,null,null);}
   private void remoteKey(int code,int powerVerify,Consumer<String> sent,Consumer<String> failed){
-    if(RemoteRoute.forKey(remoteMode(),code)==RemoteRoute.ADB){key(code,powerVerify,sent,failed);return;}
+    if(!irMode()){key(code,powerVerify,sent,failed);return;}
     String name;
     switch(code){
       case 19:name="UP";break;case 20:name="DOWN";break;
@@ -2078,9 +2162,23 @@ public class MainActivity extends Activity {
   private void restoreTvKeyboard() {
     final AdbClient target=adb;
     if(target==null)return;
+    String saved=prefs.getString(keyboardKey(target,"original"),"");
+    if(!saved.isEmpty()){restoreChosen(target,saved);return;}
+    ArrayList<String> choices=new ArrayList<>();
+    run("读取电视输入法",()->{
+      for(String row:target.shell("ime list -s",15000).require().split("\n")){
+        String id=row.trim();
+        if(!id.startsWith(TvKeyboard.PKG+"/"))try{TvKeyboard.restoreCommand(id);choices.add(id);}catch(IllegalArgumentException ignored){}
+      }
+      if(choices.isEmpty())throw new IOException("请在电视设置中选择输入法");
+      return "";
+    },()->{if(target==adb)new DeckDialogBuilder(this).setTitle("请选择要切换的输入法").setItems(choices.toArray(new String[0]),(a,b)->new DeckDialogBuilder(this).setTitle("确认切换？").setMessage(choices.get(b)).setNegativeButton("取消",null).setPositiveButton("切换",(q,w)->restoreChosen(target,choices.get(b))).show()).show();});
+  }
+  private void restoreChosen(AdbClient target,String original){
+    if(target!=adb)return;
     run("恢复电视输入法", () -> {
       require();
-      String original = prefs.getString(keyboardKey(target,"original"), "");
+      if(target!=adb)throw new IOException("目标电视已变化");
       if (original.isEmpty()) throw new IOException("没有记录原来的输入法，请在电视设置里手动切换");
       String before=target.shell(TvKeyboard.currentImeProbe(),15000).require();
       if(!TvKeyboard.isCurrentIme(before)) throw new IOException("电视已切换到其他输入法，未覆盖当前设置");
@@ -2509,7 +2607,7 @@ public class MainActivity extends Activity {
               sys = adb.shell("pm list packages -s").require(),
               disabled = adb.shell("pm list packages -d").require();
           Set<String> system = packages(sys), off = packages(disabled);
-          JSONObject cached = catalog.cachedLabels(catalogDevice);
+          JSONObject cached = appCatalog().cachedLabels(catalogDevice);
           ArrayList<AppRow> list = new ArrayList<>();
           for (String line : all.split("\n")) {
             if (!line.startsWith("package:")) continue;
@@ -2607,9 +2705,9 @@ public class MainActivity extends Activity {
         icon.setPadding(dp(4), dp(4), dp(4), dp(4));
         icon.setImageResource(
             getResources().getIdentifier("ic_app_placeholder", "drawable", getPackageName()));
-        String key = catalog.iconKey(catalogDevice, a.pkg, a.stamp == null ? "" : a.stamp);
+        String key = appCatalog().iconKey(catalogDevice, a.pkg, a.stamp == null ? "" : a.stamp);
         icon.setTag(key);
-        Bitmap image = catalog.peek(key);
+        Bitmap image = appCatalog().peek(key);
         if (image != null) icon.setImageBitmap(image);
         LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(dp(44), dp(44));
         imageParams.rightMargin = dp(11);
@@ -2699,7 +2797,7 @@ public class MainActivity extends Activity {
           JSONObject result = null;
           Exception failure = null;
           try {
-            result = catalog.refreshLabels(client, deviceKey);
+            result = appCatalog().refreshLabels(client, deviceKey);
           } catch (Exception e) {
             failure = e;
           }
@@ -2749,8 +2847,8 @@ public class MainActivity extends Activity {
             || a.stamp == null
             || a.stamp.isEmpty()
             || !view.getGlobalVisibleRect(new Rect())) continue;
-        String key = catalog.iconKey(deviceKey, a.pkg, a.stamp);
-        if (catalog.peek(key) != null || iconsPending.contains(key) || iconsFailed.contains(key))
+        String key = appCatalog().iconKey(deviceKey, a.pkg, a.stamp);
+        if (appCatalog().peek(key) != null || iconsPending.contains(key) || iconsFailed.contains(key))
           continue;
         requests.put(a.pkg, a.stamp);
         requestKeys.put(a.pkg, key);
@@ -2763,7 +2861,7 @@ public class MainActivity extends Activity {
         () -> {
           Map<String, Bitmap> images = Collections.emptyMap();
           try {
-            images = catalog.loadIcons(client, deviceKey, requests);
+            images = appCatalog().loadIcons(client, deviceKey, requests);
           } catch (Exception ignored) {
           }
           final Map<String, Bitmap> loaded = images;
@@ -3198,6 +3296,7 @@ public class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if(request==3201){ui.post(()->{if(getPackageManager().canRequestPackageInstalls())updates.install();else toast("可稍后继续安装");});return;}
     if (result != RESULT_OK || data == null || data.getData() == null) {
       if(request==110)pendingIrExportChoice=null;
       if(request==111)pendingIrReportChoice=null;
@@ -4668,7 +4767,7 @@ public class MainActivity extends Activity {
     b.show();
   }
 
-  private static String signerSet(PackageInfo pi)throws Exception{
+  static String signerSet(PackageInfo pi)throws Exception{
     android.content.pm.Signature[] signatures=Build.VERSION.SDK_INT>=28&&pi.signingInfo!=null?pi.signingInfo.getApkContentsSigners():pi.signatures;
     if(signatures==null||signatures.length==0)throw new IOException("无法读取安装包签名");TreeSet<String> values=new TreeSet<>();
     for(android.content.pm.Signature signature:signatures){byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(signature.toByteArray());StringBuilder hex=new StringBuilder();for(byte b:hash)hex.append(String.format(Locale.ROOT,"%02x",b&255));values.add(hex.toString());}return String.join(",",values);
@@ -4786,7 +4885,7 @@ public class MainActivity extends Activity {
     };
   }
 
-  private static long packageVersion(PackageInfo pi) {return Build.VERSION.SDK_INT>=28?pi.getLongVersionCode():pi.versionCode&0xffffffffL;}
+  static long packageVersion(PackageInfo pi) {return Build.VERSION.SDK_INT>=28?pi.getLongVersionCode():pi.versionCode&0xffffffffL;}
 
   private void checkAerial(String requested) {checkAerial(requested,null);}
   private void checkAerial(String requested,String selectedTag) {

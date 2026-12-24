@@ -15,7 +15,8 @@ public final class GitHubAppRelease {
   }
   public static final class Release {
     public final String repo,tag;public final List<Asset> apks;
-    Release(String repo,String tag,List<Asset> apks){this.repo=repo;this.tag=tag;this.apks=Collections.unmodifiableList(apks);}
+    public final String notes;
+    Release(String repo,String tag,List<Asset> apks,String notes){this.notes=notes;this.repo=repo;this.tag=tag;this.apks=Collections.unmodifiableList(apks);}
   }
   private GitHubAppRelease(){}
   public static String repository(String text)throws IOException {
@@ -46,7 +47,8 @@ public final class GitHubAppRelease {
       if(!digest.isEmpty()&&!digest.equals("null")&&!digest.matches("sha256:[0-9a-fA-F]{64}"))throw new IOException("发布文件摘要格式错误");
       apks.add(new Asset(name,address,digest.matches("sha256:[0-9a-fA-F]{64}")?digest.substring(7).toLowerCase(Locale.ROOT):"",size));
     }
-    return new Release(repo,tag,apks);
+    String notes=root.isNull("body")?"":root.optString("body","").trim();
+    return new Release(repo,tag,apks,notes.length()>1800?notes.substring(0,1800)+"…":notes);
   }
   private static boolean allowed(URL url,boolean api)throws IOException{
     if(!url.getProtocol().equals("https")||url.getUserInfo()!=null||(url.getPort()!=-1&&url.getPort()!=443))return false;
@@ -76,7 +78,9 @@ public final class GitHubAppRelease {
       return parse(repo,out.toString("UTF-8"));
     }finally{c.disconnect();}
   }
-  public static void download(Asset asset,File file)throws Exception{
+  public interface Progress {void bytes(long count)throws IOException;}
+  public static void download(Asset asset,File file)throws Exception{download(asset,file,null);}
+  public static void download(Asset asset,File file,Progress progress)throws Exception{
     if(asset==null||asset.size<=0||asset.size>MAX)throw new IOException("安装包大小无效");
     HttpURLConnection c=null;
     try{
@@ -86,7 +90,7 @@ public final class GitHubAppRelease {
       try(InputStream in=c.getInputStream();OutputStream out=new FileOutputStream(file)){
         byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){
           if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("下载已停止");
-          count+=n;if(count>MAX||System.nanoTime()>deadline)throw new IOException("下载超过大小或时间限制");out.write(b,0,n);
+          count+=n;if(count>asset.size||System.nanoTime()>deadline)throw new IOException("下载超过大小或时间限制");out.write(b,0,n);if(progress!=null)progress.bytes(count);
         }
       }
       if(count!=asset.size)throw new IOException("下载文件不完整");

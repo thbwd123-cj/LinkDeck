@@ -25,6 +25,14 @@ public final class AdbClient implements Closeable {
   private InputStream input;
   private OutputStream output;
   private volatile boolean connected;
+  volatile Runnable onLoss;
+  private volatile long lastReply;
+  private final java.util.concurrent.atomic.AtomicBoolean checking=new java.util.concurrent.atomic.AtomicBoolean();
+  boolean healthyIfIdle(long ms){
+    if(!isConnected())return false;
+    if(hasActiveChannels()||System.nanoTime()-lastReply<TimeUnit.MILLISECONDS.toNanos(ms)||!checking.compareAndSet(false,true))return true;
+    try{return shell(":",5000).exitCode==0;}catch(Exception e){return false;}finally{checking.set(false);}
+  }
   private int maxData = 4096;
   private long handshakeDeadline;
 
@@ -142,18 +150,10 @@ public final class AdbClient implements Closeable {
                     ch.acks.offer(Boolean.TRUE);
                   } else if (p.command == WRTE) {
                     ch.remote = p.arg0;
-                    ch.parts.offer(p.data);
-                    send(OKAY, ch.local, ch.remote, new byte[0]);
+                    if(ch.enqueue(p.data))send(OKAY,ch.local,ch.remote,new byte[0]);
                   } else if (p.command == CLSE) {
                     ch.remote = p.arg0;
-                    ch.ended = true;
-                    ch.parts.offer(new byte[0]);
-                    ch.acks.offer(Boolean.FALSE);
-                    try {
-                      send(CLSE, ch.local, ch.remote, new byte[0]);
-                    } finally {
-                      channels.remove(ch.local);
-                    }
+                    ch.finishChannel();
                   }
                 }
               } catch (Exception e) {
@@ -191,6 +191,7 @@ public final class AdbClient implements Closeable {
     int sum = 0;
     for (byte x : p.data) sum += x & 255;
     if (integer(h, 16) != sum) throw new IOException("ADB 校验失败");
+    lastReply=System.nanoTime();
     return p;
   }
 
@@ -247,6 +248,26 @@ public final class AdbClient implements Closeable {
     byte[] current;
     int position;
 
+    private final Object flow=new Object();
+    private int bytes,packets;
+    private boolean closing,deferred;
+    boolean enqueue(byte[] part)throws IOException{
+      synchronized(flow){
+        if(closing||ended)return false;
+        if(deferred)throw new IOException("传输端未等待确认");
+        if(part.length==0)return true;
+        packets++;bytes+=part.length;
+        deferred=bytes>=524288||packets>=64;
+        parts.offer(part);return !deferred;
+      }
+    }
+    boolean consumed(int n){
+      synchronized(flow){
+        bytes-=n;packets--;
+        if(!deferred||closing||ended||bytes>=524288||packets>=64)return false;
+        deferred=false;return true;
+      }
+    }
     Channel(int id) {
       local = id;
     }
@@ -273,6 +294,7 @@ public final class AdbClient implements Closeable {
         position = 0;
         if (current == null) throw new SocketTimeoutException("设备响应超时");
         if (current.length == 0) return -1;
+        if(consumed(current.length))send(OKAY,local,remote,new byte[0]);
       }
       int n = Math.min(len, current.length - position);
       System.arraycopy(current, position, b, off, n);
@@ -289,18 +311,12 @@ public final class AdbClient implements Closeable {
       }
     }
 
-    public void close() {
-      boolean was = ended;
-      ended = true;
-      channels.remove(local);
-      parts.offer(new byte[0]);
-      acks.offer(Boolean.FALSE);
-      if (!was)
-        try {
-          send(CLSE, local, remote, new byte[0]);
-        } catch (Exception ignored) {
-        }
+    private void finishChannel()throws IOException{
+      synchronized(flow){if(closing||ended)return;closing=true;}
+      try{send(CLSE,local,remote,new byte[0]);}
+      finally{channels.remove(local,this);ended=true;parts.offer(new byte[0]);acks.offer(Boolean.FALSE);}
     }
+    public void close(){try{finishChannel();}catch(IOException ignored){}}
   }
 
   public static final class Result {
@@ -508,5 +524,6 @@ public final class AdbClient implements Closeable {
       c.acks.offer(Boolean.FALSE);
     }
     channels.clear();
+    Runnable r=onLoss;onLoss=null;if(r!=null)r.run();
   }
 }

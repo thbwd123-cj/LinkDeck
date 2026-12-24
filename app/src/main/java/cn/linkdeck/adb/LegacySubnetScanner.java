@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** User-initiated traditional ADB scan on the phone's current Wi-Fi IPv4 segment. */
 public final class LegacySubnetScanner {
   public interface Found {void onFound(String host);}
-  public interface Scope {void onScope(String scope);}
+  public interface Scope {void onScope(String scope);default void progress(int n,int total){}}
   public static final class Result {
     public final List<String> hosts;
     public final int checked,total;
@@ -37,7 +37,7 @@ public final class LegacySubnetScanner {
    * Per-host connect budget. 350ms missed slow TVs (Wi-Fi power-save wake,
    * standby resume); 800ms with a wider pool keeps a full /24 near 5s.
    */
-  static final int CONNECT_TIMEOUT_MS=800;
+  static final int CONNECT_TIMEOUT_MS=1250;
   private static boolean adb(String host,Network wifi){
     return reachable(host,5555,CONNECT_TIMEOUT_MS,wifi);
   }
@@ -112,7 +112,7 @@ public final class LegacySubnetScanner {
       throw new IllegalStateException("无法确定实体 Wi-Fi 的 IPv4 路由，请检查 Wi-Fi 网络或手动连接。");
     List<String> hosts=SubnetAddresses.around(route0.ip,route0.prefix);
     Network wifi=route0.network;
-    String scope=WifiIpv4.display(route0.ip)+"/"+Math.max(24,route0.prefix);
+    String scope=WifiIpv4.display(route0.ip)+"/"+SubnetAddresses.effectivePrefix(route0.ip,route0.prefix);
     onScope.onScope(scope);
     String preferred=preferredHost==null?"":preferredHost.trim();
     if(hosts.remove(preferred))hosts.add(0,preferred);
@@ -126,11 +126,13 @@ public final class LegacySubnetScanner {
         if(cancelled.get())break;
         tasks.add(completions.submit((Callable<String>)()->cancelled.get()?null:adb(host,route)?host:null));
       }
-      long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+      long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(21);
       for(int i=0;i<tasks.size()&&!cancelled.get();i++){
         long remain=deadline-System.nanoTime();if(remain<=0)break;
-        Future<String> completed=completions.poll(remain,TimeUnit.NANOSECONDS);
-        if(completed==null)break;checked++;
+        Future<String> completed=completions.poll(Math.min(remain,TimeUnit.MILLISECONDS.toNanos(150)),TimeUnit.NANOSECONDS);
+        if(completed==null){i--;continue;}
+        if(cancelled.get())break;
+        checked++;if(checked%12==0)onScope.progress(checked,tasks.size());
         String candidate=completed.get();if(candidate!=null){found.add(candidate);listener.onFound(candidate);}
       }
       return new Result(found,checked,tasks.size(),scope);
