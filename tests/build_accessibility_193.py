@@ -11,5 +11,5 @@ run('java','-cp',tc/'r8-8.6.27.jar','com.android.tools.r8.D8','--release','--min
 manifest=out/'AndroidManifest.xml';manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.linkdeck.a11yqa"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/><application android:label="Accessibility test"/><instrumentation android:name="cn.linkdeck.qa.Accessibility193Checks" android:targetPackage="cn.linkdeck.adb"/></manifest>')
 run(bt/'aapt2','link','-o',out/'unsigned.apk','-I',android,'--manifest',manifest)
 with zipfile.ZipFile(out/'unsigned.apk','a') as z:z.write(out/'dex/classes.dex','classes.dex')
-run(bt/'apksigner','sign','--ks',r/'signing/linkdeck-test.jks','--ks-key-alias','linkdeck','--ks-pass','pass:android','--key-pass','pass:android','--out',out/'qa.apk',out/'unsigned.apk')
+run(bt/'apksigner','sign','--ks',r/'signing/linkdeck-test.jks','--ks-key-alias','linkdeck','--ks-pass','env:QA_SIGN_PASSWORD','--key-pass','env:QA_SIGN_PASSWORD','--out',out/'qa.apk',out/'unsigned.apk')
 print('Instrumentation ready:',out/'qa.apk')

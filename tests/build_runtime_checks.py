@@ -31,8 +31,8 @@ run(bt/'d8', '--min-api', '26', '--lib', android, '--output', out/'dex', out/'cl
 
 def sign(source, destination):
     run(bt/'apksigner', 'sign', '--ks', ROOT/'signing/linkdeck-test.jks',
-        '--ks-key-alias', 'linkdeck', '--ks-pass', 'pass:android', '--key-pass',
-        'pass:android', '--out', destination, source)
+        '--ks-key-alias', 'linkdeck', '--ks-pass', 'env:QA_SIGN_PASSWORD', '--key-pass',
+        'env:QA_SIGN_PASSWORD', '--out', destination, source)
     run(bt/'apksigner','verify',destination)
 
 run(bt/'aapt2', 'link', '-o', out/'target-unsigned.apk', '-I', android,
@@ -49,8 +49,8 @@ for version in [1,2,3]:
     run(bt/'aapt2','link','-o',out/('upgrade-v'+str(version)+'-unsigned.apk'),'-I',android,'--manifest',manifest)
     sign(out/('upgrade-v'+str(version)+'-unsigned.apk'),out/('upgrade-v'+str(version)+'.apk'))
 other=out/'qa-other.jks'
-if not other.exists():run('keytool','-genkeypair','-keystore',other,'-storepass','android','-keypass','android','-alias','other','-keyalg','RSA','-validity','365','-dname','CN=Isolated QA','-noprompt')
-run(bt/'apksigner','sign','--ks',other,'--ks-pass','pass:android','--key-pass','pass:android','--out',out/'upgrade-wrong.apk',out/'upgrade-v2-unsigned.apk')
+if not other.exists():run('keytool','-genkeypair','-keystore',other,'-storepass:env','QA_SIGN_PASSWORD','-keypass:env','QA_SIGN_PASSWORD','-alias','other','-keyalg','RSA','-validity','365','-dname','CN=Isolated QA','-noprompt')
+run(bt/'apksigner','sign','--ks',other,'--ks-pass','env:QA_SIGN_PASSWORD','--key-pass','env:QA_SIGN_PASSWORD','--out',out/'upgrade-wrong.apk',out/'upgrade-v2-unsigned.apk')
 tv=out/'tv-only.xml';tv.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.linkdeck.tvfixture"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28"/><application android:hasCode="false" android:label="TV-only QA"><activity android:name="android.app.Activity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter></activity></application></manifest>')
 run(bt/'aapt2','link','-o',out/'tv-only-unsigned.apk','-I',android,'--manifest',tv);sign(out/'tv-only-unsigned.apk',out/'tv-only.apk')
 

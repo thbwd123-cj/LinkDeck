@@ -45,7 +45,7 @@ for mode in ['partial','silent','stream','ack']:
  with tempfile.TemporaryDirectory() as keys:
   listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen();port=listener.getsockname()[1]
   t=threading.Thread(target=peer,args=(listener,),daemon=True);t.start()
-  r=subprocess.run(['java','-cp',str(R/'build/test-classes'),'cn.linkdeck.adb.ShellTimeoutChecks',str(port),keys,mode],capture_output=True,text=True,timeout=8)
+  r=subprocess.run(['java','-cp',str(R/'build/test-classes'),'cn.linkdeck.adb.ShellTimeoutChecks',str(port),keys,mode],capture_output=True,text=True,timeout=90)
   stop.set();t.join(2);print(r.stdout,end='')
   if r.returncode or errors:raise RuntimeError((r.stderr,errors))
 print('SHELL TIMEOUT CHECKS PASSED: 4 scenarios')

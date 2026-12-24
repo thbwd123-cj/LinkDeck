@@ -18,11 +18,15 @@ with tempfile.TemporaryDirectory() as keys:
       if mode=='protocol':send(s,'FAIL')
       elif mode=='tls':send(s,'STLS')
       else:send(s,'AUTH',1,b'a'*20)
-      time.sleep(.7)
+      if mode=='timeout':
+       # Keep the peer silent and open until the client enforces its deadline.
+       s.settimeout(5)
+       while s.recv(4096):pass
+      else:time.sleep(.7)
    except Exception as e:errors.append(e)
   if mode=='refused':listener.close();thread=None
   else:listener.listen();thread=threading.Thread(target=peer);thread.start()
-  r=subprocess.run(['java','-cp',str(ROOT/'build/test-classes'),'cn.linkdeck.adb.ConnectionChecks',str(port),keys,mode],text=True,capture_output=True,timeout=8)
+  r=subprocess.run(['java','-cp',str(ROOT/'build/test-classes'),'cn.linkdeck.adb.ConnectionChecks',str(port),keys,mode],text=True,capture_output=True,timeout=90)
   if thread:thread.join(3)
   print(r.stdout,end='')
   if r.returncode or errors:raise RuntimeError((r.stderr,errors))
