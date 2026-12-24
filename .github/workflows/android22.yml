@@ -11,12 +11,29 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+      - name: Fetch and verify compiler and test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .toolchain
+          fetch_jar() {
+            local path="$1" file=".toolchain/$2" digest="$3"
+            for url in https://maven-central.storage-download.googleapis.com/maven2 https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2; do
+              if curl -fsSL --max-time 60 --retry 1 "$url/$path" -o "$file.tmp" && echo "$digest  $file.tmp" | sha256sum -c -; then
+                mv "$file.tmp" "$file"
+                return 0
+              fi
+            done
+            return 1
+          }
+          fetch_jar org/eclipse/jdt/ecj/3.33.0/ecj-3.33.0.jar ecj.jar f7686c4960cf70c2ebc5c500a73a8cfc04541b730c18f1c5c21329889b137f45
+          fetch_jar org/json/json/20240303/json-20240303.jar json.jar 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
       - name: Build and verify
         run: bash tests/ci22.sh
