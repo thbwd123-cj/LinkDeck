@@ -11,7 +11,26 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application android:extractNativeLibs="true" android:enableOnBackInvokedCallback="false" android:label="轻连 ADB" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+<service android:name=".QuickTile$Remote" android:label="电视遥控" android:icon="@drawable/tile_remote" android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+ <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+</service>
+<service android:name=".QuickTile$Connect" android:label="快速连接" android:icon="@drawable/tile_connect" android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+ <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+</service>
+<service android:name=".QuickTile$Mute" android:label="电视静音" android:icon="@drawable/tile_mute" android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+ <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+</service>
+<service android:name=".QuickTile$Power" android:label="电视电源" android:icon="@drawable/tile_power" android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+ <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+</service>
+<activity android:name=".WidgetSetup" android:label="轻连遥控器设置" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter></activity>
+<receiver android:name=".WidgetAction" android:exported="false"/>
+<receiver android:name=".RemoteWidget$Mini" android:label="轻连 · 迷你遥控 4×1" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/wr_mini"/></receiver>
+<receiver android:name=".RemoteWidget$Standard" android:label="轻连 · 标准遥控 4×2" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/wr_standard"/></receiver>
+<receiver android:name=".RemoteWidget$Full" android:label="轻连 · 完整遥控 4×4" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/wr_full"/></receiver>
+        <provider android:name=".UpdateProvider" android:authorities="cn.linkdeck.adb.selfupdate" android:exported="false" android:grantUriPermissions="true"/>
         <service android:name=".ConnectionService" android:exported="false" android:foregroundServiceType="connectedDevice" android:stopWithTask="false"/>
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
